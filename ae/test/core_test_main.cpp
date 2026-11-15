@@ -1358,7 +1358,7 @@ static void TestCapiCrossPlatformHarnessSuite() {
 }
 
 
-int main() {
+void RunCoreTestSuites() {
     std::cout << "\n=======================================================\n";
     std::cout << "  Android AI Audio Agent C++17 Unit Test Suite\n";
     std::cout << "=======================================================\n\n";

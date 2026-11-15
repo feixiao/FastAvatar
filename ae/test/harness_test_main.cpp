@@ -387,7 +387,7 @@ void TestHarnessCApi() {
     std::cout << "[PASS] Pure C-API passed." << std::endl;
 }
 
-int main() {
+void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
     std::cout << "=======================================================\n\n";
@@ -401,5 +401,4 @@ int main() {
     TestHarnessCApi();
 
     std::cout << "\nALL 7 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
-    return 0;
 }

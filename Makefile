@@ -29,19 +29,15 @@ test: ## 运行所有单元测试
 test-e2e: ## 运行端云协同端到端集成对接与打断贯通测试
 	go run ./cmd/e2e-test/main.go
 
-ae-build: ## 编译 AI Audio Engine 全栈 (core + harness)
-	@echo "==> 构建 ae/ AI Audio Engine (core + harness)..."
+ae-build: ## 编译 AI Audio Engine 全栈 (libae.dylib / libae.a / libaudio_agent.dylib)
+	@echo "==> 构建 ae/ AI Audio Engine..."
 	cmake -B ae/build -S ae && cmake --build ae/build
 
-ae-test: ae-build ## 运行 ae/ 全套单元测试套件 (18 core + 7 harness)
-	@echo "==> 运行 core 测试套件..."
-	./ae/build/core/audio_agent_test
-	@echo "==> 运行 harness 测试套件..."
-	./ae/build/harness/harness_test
+ae-test: ae-build ## 运行 ae/ 全套单元测试套件 (25 项全量测试)
+	@echo "==> 运行 ae 统一测试套件..."
+	./ae/build/ae_test
 
-core-build: ## 编译跨平台 C++ 核心库 (libaudio_agent.dylib / libaudio_agent.a)
-	@echo "==> 构建 core C++ 原生跨平台通用库..."
-	cmake -B core/build -S core && cmake --build core/build
+core-build: ae-build ## 编译跨平台 C++ 核心库 (别名)
 
 native-test: ## 编译并在宿主机运行 C++ 核心单元测试套件
 	@echo "==> 运行 C++17 核心单元冒烟测试套件..."

@@ -18,32 +18,35 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     add_compile_options(-march=armv8.2-a+dotprod+fp16)
 endif()
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../ae/core")
-    set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../ae/core")
-else()
-    set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../core")
-endif()
+set(AE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../ae")
 
 # Header include search directories
 include_directories(
-    ${CORE_DIR}/include
+    ${AE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 # Source files
 set(AUDIO_AGENT_SOURCES
-    ${CORE_DIR}/src/CpuAffinity.cpp
-    ${CORE_DIR}/src/IntentArbiter.cpp
-    ${CORE_DIR}/src/TinyIntentClassifier.cpp
-    ${CORE_DIR}/src/StreamingSentenceChunker.cpp
-    ${CORE_DIR}/src/WatchdogAndRepetition.cpp
-    ${CORE_DIR}/src/ThreeTierMemory.cpp
-    ${CORE_DIR}/src/FullDuplexAudioIO.cpp
-    ${CORE_DIR}/src/AudioAgentPipeline.cpp
-    ${CORE_DIR}/src/MnnLlmEngine.cpp
-    ${CORE_DIR}/src/SherpaOnnxPerceptionEngine.cpp
-    ${CORE_DIR}/src/CompanionPersona.cpp
-    ${CORE_DIR}/src/audio_agent_c_api.cpp
+    ${AE_DIR}/src/CpuAffinity.cpp
+    ${AE_DIR}/src/IntentArbiter.cpp
+    ${AE_DIR}/src/TinyIntentClassifier.cpp
+    ${AE_DIR}/src/StreamingSentenceChunker.cpp
+    ${AE_DIR}/src/WatchdogAndRepetition.cpp
+    ${AE_DIR}/src/ThreeTierMemory.cpp
+    ${AE_DIR}/src/FullDuplexAudioIO.cpp
+    ${AE_DIR}/src/AudioAgentPipeline.cpp
+    ${AE_DIR}/src/MnnLlmEngine.cpp
+    ${AE_DIR}/src/SherpaOnnxPerceptionEngine.cpp
+    ${AE_DIR}/src/CompanionPersona.cpp
+    ${AE_DIR}/src/MemoryStore.cpp
+    ${AE_DIR}/src/ExplicitMemoryHandler.cpp
+    ${AE_DIR}/src/CloudBridge.cpp
+    ${AE_DIR}/src/MemoryExtractor.cpp
+    ${AE_DIR}/src/ConversationRouter.cpp
+    ${AE_DIR}/src/Harness.cpp
+    ${AE_DIR}/src/ae_c_api.cpp
+    ${AE_DIR}/src/platform/PosixFileSystem.cpp
     src/NativeJniBridge.cpp
 )
 
