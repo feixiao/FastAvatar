@@ -387,6 +387,92 @@ void TestHarnessCApi() {
     std::cout << "[PASS] Pure C-API passed." << std::endl;
 }
 
+// ----------------------------------------------------------------------------
+// Test 8: SkillRegistry & Dynamic Skill Engine (goutoujunshi integration)
+// ----------------------------------------------------------------------------
+void TestSkillRegistryAndDynamicSkills() {
+    std::cout << "=== Running Test: SkillRegistry & Goutoujunshi Dynamic Skill Engine ===" << std::endl;
+
+    auto posix_fs = std::make_shared<PosixFileSystem>();
+    SkillRegistry registry(posix_fs);
+
+    // 1. 扫描真实 assets/skills 目录，验证是否成功加载 goutoujunshi
+    std::string skills_dir = "assets/skills";
+    if (!fs::exists(skills_dir)) {
+        skills_dir = "../../assets/skills"; // 处理在 build 目录下运行的情况
+    }
+    ASSERT_TRUE(fs::exists(skills_dir));
+
+    size_t loaded = registry.DiscoverAndLoad(skills_dir);
+    ASSERT_TRUE(loaded >= 1);
+    ASSERT_TRUE(registry.HasSkill("goutoujunshi"));
+
+    SkillManifest goutou;
+    bool found = registry.GetSkill("goutoujunshi", goutou);
+    ASSERT_TRUE(found);
+    ASSERT_EQ(goutou.id, "goutoujunshi");
+    ASSERT_EQ(goutou.name, "狗头军师");
+    ASSERT_TRUE(!goutou.system_prompt.empty());
+    ASSERT_TRUE(goutou.triggers.size() > 0);
+
+    // 2. 口语触发词嗅探测试 (Intent Interception)
+    std::string matched1 = registry.MatchTrigger("帮我看下这段聊天记录怎么回");
+    ASSERT_EQ(matched1, "goutoujunshi");
+
+    std::string matched2 = registry.MatchTrigger("切到军师模式");
+    ASSERT_EQ(matched2, "goutoujunshi");
+
+    std::string matched3 = registry.MatchTrigger("打开客厅的空调");
+    ASSERT_EQ(matched3, "");
+
+    // 3. 渐进式知识检索装配测试 (Progressive Disclosure)
+    // 3.1 云端慢环: 全量知识库 RAG 检索
+    std::string cloud_prompt = registry.AssembleSkillPrompt("goutoujunshi", "我们吵架了，该怎么化解", 1500, /*is_edge_slm=*/false);
+    ASSERT_TRUE(cloud_prompt.find("你是用户的恋爱军师") != std::string::npos);
+    ASSERT_TRUE(cloud_prompt.find("吵架") != std::string::npos);
+
+    // 3.2 端侧快环 (3B 小模型专属): 极致蒸馏 (<300 Tokens, 含 Few-shot 与微锦囊)
+    std::string edge_prompt = registry.AssembleSkillPrompt("goutoujunshi", "我们吵架了，该怎么化解", 200, /*is_edge_slm=*/true);
+    ASSERT_TRUE(!goutou.edge_prompt.empty());
+    ASSERT_TRUE(edge_prompt.find("你是随身恋爱军师") != std::string::npos);
+    ASSERT_TRUE(edge_prompt.find("【微锦囊】") != std::string::npos);
+    ASSERT_TRUE(edge_prompt.find("先认对方情绪") != std::string::npos);
+    // 验证 Token 预算保护：总字节数在 1200 字节以内 (大约 <= 350 字 / <= 280 Tokens)
+    ASSERT_TRUE(edge_prompt.size() < 1200);
+
+    // 4. 同步至伴侣人格中枢 (Sync to CompanionPersonaManager)
+    audio_agent::CompanionPersonaManager persona_mgr;
+    registry.SyncToPersonaManager(persona_mgr);
+
+    std::string confirmation;
+    audio_agent::PersonaSlot new_slot;
+    bool switched = persona_mgr.TryInterceptPersonaSwitch("切到恋爱军师", confirmation, new_slot);
+    ASSERT_TRUE(switched);
+    ASSERT_EQ(new_slot.id, "goutoujunshi");
+    ASSERT_TRUE(confirmation.find("军师已上线") != std::string::npos);
+
+    // 5. C API 技能扩展测试
+    std::string test_dir = GetTempTestDir();
+    harness_callbacks_t cbs{};
+    harness_t* handle = harness_create(test_dir.c_str(), "http://127.0.0.1:8080/api/v1/chat/completions", "你是测试伴侣", &cbs);
+    ASSERT_TRUE(handle != nullptr);
+
+    size_t c_loaded = harness_load_skills(handle, skills_dir.c_str());
+    ASSERT_TRUE(c_loaded >= 1);
+    ASSERT_TRUE(harness_get_skill_count(handle) >= 1);
+
+    bool set_ok = harness_set_active_skill(handle, "goutoujunshi");
+    ASSERT_TRUE(set_ok);
+
+    size_t reloaded = harness_reload_skills(handle);
+    ASSERT_TRUE(reloaded >= 1);
+
+    harness_destroy(handle);
+    fs::remove_all(test_dir);
+
+    std::cout << "[PASS] SkillRegistry & Dynamic Skill Engine passed all tests." << std::endl;
+}
+
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
@@ -399,6 +485,7 @@ void RunHarnessTestSuites() {
     TestMemoryExtractor();
     TestHarnessEndToEnd();
     TestHarnessCApi();
+    TestSkillRegistryAndDynamicSkills();
 
-    std::cout << "\nALL 7 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 8 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

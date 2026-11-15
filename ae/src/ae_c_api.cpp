@@ -256,6 +256,43 @@ void ae_chunker_destroy(ae_chunker_t* chunker) {
     delete chunker;
 }
 
+// -------------------------------------------------------------
+// 7. Dynamic Skill Engine
+// -------------------------------------------------------------
+
+size_t ae_load_skills(ae_engine_t* engine, const char* skills_dir) {
+    if (!engine || !engine->harness || !skills_dir) return 0;
+    auto registry = engine->harness->GetSkillRegistry();
+    if (!registry) return 0;
+    size_t count = registry->DiscoverAndLoad(skills_dir);
+    if (engine->pipeline) {
+        registry->SyncToPersonaManager(engine->pipeline->GetPersonaManager());
+    }
+    return count;
+}
+
+size_t ae_get_skill_count(const ae_engine_t* engine) {
+    if (!engine || !engine->harness) return 0;
+    auto registry = engine->harness->GetSkillRegistry();
+    return registry ? registry->GetSkillCount() : 0;
+}
+
+bool ae_set_active_skill(ae_engine_t* engine, const char* skill_id) {
+    if (!engine || !engine->pipeline || !skill_id) return false;
+    return engine->pipeline->SetPersona(skill_id);
+}
+
+size_t ae_reload_skills(ae_engine_t* engine) {
+    if (!engine || !engine->harness) return 0;
+    auto registry = engine->harness->GetSkillRegistry();
+    if (!registry) return 0;
+    size_t count = registry->Reload();
+    if (engine->pipeline) {
+        registry->SyncToPersonaManager(engine->pipeline->GetPersonaManager());
+    }
+    return count;
+}
+
 // =============================================================
 // Backward Compatibility Implementation
 // =============================================================
@@ -360,4 +397,8 @@ size_t harness_speaker_available(const harness_t* handle) { return ae_speaker_av
 bool harness_save_memory(harness_t* handle) { return ae_save_memory(handle); }
 char* harness_get_all_facts_json(const harness_t* handle) { return ae_get_all_facts_json(handle); }
 char* harness_get_memory_prompt(const harness_t* handle) { return ae_get_memory_prompt(handle); }
+size_t harness_load_skills(harness_t* handle, const char* skills_dir) { return ae_load_skills(handle, skills_dir); }
+size_t harness_get_skill_count(const harness_t* handle) { return ae_get_skill_count(handle); }
+bool harness_set_active_skill(harness_t* handle, const char* skill_id) { return ae_set_active_skill(handle, skill_id); }
+size_t harness_reload_skills(harness_t* handle) { return ae_reload_skills(handle); }
 void harness_free_string(char* str) { ae_free_string(str); }

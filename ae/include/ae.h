@@ -109,6 +109,14 @@ AE_API void ae_chunker_flush(ae_chunker_t* chunker);
 AE_API void ae_chunker_reset(ae_chunker_t* chunker);
 AE_API void ae_chunker_destroy(ae_chunker_t* chunker);
 
+// -------------------------------------------------------------
+// 7. 外部动态技能包扩展与管理 (Skill Engine)
+// -------------------------------------------------------------
+AE_API size_t ae_load_skills(ae_engine_t* engine, const char* skills_dir);
+AE_API size_t ae_get_skill_count(const ae_engine_t* engine);
+AE_API bool ae_set_active_skill(ae_engine_t* engine, const char* skill_id);
+AE_API size_t ae_reload_skills(ae_engine_t* engine);
+
 // =============================================================
 // 向后兼容符号定义 (Backward Compatibility Aliases)
 // =============================================================
@@ -184,6 +192,10 @@ AE_API size_t harness_speaker_available(const harness_t* handle);
 AE_API bool harness_save_memory(harness_t* handle);
 AE_API char* harness_get_all_facts_json(const harness_t* handle);
 AE_API char* harness_get_memory_prompt(const harness_t* handle);
+AE_API size_t harness_load_skills(harness_t* handle, const char* skills_dir);
+AE_API size_t harness_get_skill_count(const harness_t* handle);
+AE_API bool harness_set_active_skill(harness_t* handle, const char* skill_id);
+AE_API size_t harness_reload_skills(harness_t* handle);
 AE_API void harness_free_string(char* str);
 
 #ifdef __cplusplus

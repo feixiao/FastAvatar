@@ -31,7 +31,7 @@ AudioAgentPipeline::AudioAgentPipeline(
     tts_engine_(std::move(tts_engine)),
     observer_(std::move(observer)) {
     if (!system_prompt.empty()) {
-        PersonaSlot custom_slot{"custom", "自定义", system_prompt, "zh-CN-XiaoxiaoNeural", 1.0f, "好的，已加载自定义设定。"};
+        PersonaSlot custom_slot{"custom", "自定义", system_prompt, "zh-CN-XiaoxiaoNeural", 1.0f, "好的，已加载自定义设定。", {}};
         persona_mgr_.RegisterSlot(custom_slot);
         persona_mgr_.SetActiveSlot("custom");
         memory_.SetSystemPrompt(system_prompt);

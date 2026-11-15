@@ -43,6 +43,7 @@ set(AE_SOURCES
     src/CloudBridge.cpp
     src/MemoryExtractor.cpp
     src/ConversationRouter.cpp
+    src/SkillRegistry.cpp
     src/Harness.cpp
     src/ae_c_api.cpp
     src/platform/PosixFileSystem.cpp

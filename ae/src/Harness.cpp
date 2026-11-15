@@ -75,7 +75,16 @@ bool Harness::Init(const HarnessConfig& config) {
     // 6. 初始化对话状态跟踪与多轮路由器
     router_ = std::make_shared<ConversationRouter>();
 
-    // 7. 配置 PipelineObserver 级联回调
+    // 7. 初始化技能注册中枢并扫描加载外部技能包
+    skill_registry_ = std::make_shared<SkillRegistry>(fs_);
+    if (!config_.skills_dir.empty()) {
+        skill_registry_->DiscoverAndLoad(config_.skills_dir);
+        if (pipeline_) {
+            skill_registry_->SyncToPersonaManager(pipeline_->GetPersonaManager());
+        }
+    }
+
+    // 8. 配置 PipelineObserver 级联回调
     audio_agent::PipelineObserver obs = observer_;
     auto user_on_turn_completed = obs.on_turn_completed;
 
@@ -160,11 +169,28 @@ void Harness::SubmitQuery(const std::string& query) {
         std::string profile_prompt = memory_store_ ? memory_store_->FormatMemoryPrompt() : "";
         std::string sys_prompt = pipeline_->GetMemory().GetSystemPrompt();
 
+        // Progressive Disclosure: 若当前处于外部技能模式，动态按需装配知识库切片
+        if (skill_registry_) {
+            auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+            SkillManifest active_skill;
+            if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
+                sys_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 1500, /*is_edge_slm=*/false);
+            }
+        }
+
         cloud_bridge_->ExecuteCloudTurnAsync(query, sys_prompt, history, relevant_facts, profile_prompt);
         return;
     }
 
-    // 4. 其他情况 (本地人设切换、动作指令、系统工具、端侧 SLM 快环)
+    // 4. 端侧 SLM 快环或系统指令 (若处于技能模式，注入专为 3B 深度蒸馏的 Prompt)
+    if (decision.route == ExecutionRoute::EDGE_SLM && skill_registry_) {
+        auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+        SkillManifest active_skill;
+        if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
+            std::string edge_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 200, /*is_edge_slm=*/true);
+            pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
+        }
+    }
     pipeline_->SubmitUserQuery(query);
 }
 

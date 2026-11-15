@@ -17,6 +17,7 @@ struct PersonaSlot {
     std::string voice_tag;        ///< 推荐端侧音色标识符
     float speech_rate{1.0f};      ///< 语速缩放因子 (0.8 ~ 1.5)
     std::string confirmation_msg; ///< 切换成功后的即时口语播报反馈
+    std::vector<std::string> triggers; ///< 口语唤醒与切换触发词 (如 "军师", "狗头军师")
 };
 
 /**

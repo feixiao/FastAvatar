@@ -126,13 +126,28 @@ bool CompanionPersonaManager::TryInterceptPersonaSwitch(
         }
     }
 
+    // 动态检查所有自定义/外部技能注册卡槽的触发词
+    if (target_id.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [id, slot] : slots_) {
+            for (const auto& trig : slot.triggers) {
+                if (!trig.empty() && query.find(trig) != std::string::npos) {
+                    target_id = id;
+                    break;
+                }
+            }
+            if (!target_id.empty()) break;
+        }
+    }
+
     if (!target_id.empty()) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = slots_.find(target_id);
         if (it != slots_.end()) {
             active_slot_id_ = target_id;
             out_new_slot = it->second;
-            out_confirmation = it->second.confirmation_msg;
+            out_confirmation = it->second.confirmation_msg.empty() ? 
+                ("好的，已切换至" + it->second.name + "模式。") : it->second.confirmation_msg;
             return true;
         }
     }

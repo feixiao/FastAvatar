@@ -250,3 +250,55 @@ func TestPipeline_CloudStreamingTurn(t *testing.T) {
 	}
 }
 
+func TestPipeline_DynamicSkillsAndGoutoujunshi(t *testing.T) {
+	var switchedPersona string
+	pipeline := NewPipeline("", PipelineCallbacks{
+		OnPersonaSwitched: func(personaID, personaName string) {
+			switchedPersona = personaID
+		},
+	})
+	defer pipeline.Close()
+
+	if !pipeline.Start() {
+		t.Fatalf("failed to start pipeline")
+	}
+	defer pipeline.Stop()
+
+	// 1. 加载 assets/skills 目录下的技能包 (包含 goutoujunshi)
+	skillsDir := "../../assets/skills"
+	count := pipeline.LoadSkills(skillsDir)
+	if count < 1 {
+		t.Fatalf("expected at least 1 skill loaded from %s, got %d", skillsDir, count)
+	}
+
+	skillCount := pipeline.GetSkillCount()
+	if skillCount < 1 {
+		t.Fatalf("expected skill count >= 1, got %d", skillCount)
+	}
+
+	// 2. 显式切换至狗头军师技能卡槽
+	ok := pipeline.SetPersona("goutoujunshi")
+	if !ok {
+		t.Fatalf("failed to set persona to goutoujunshi")
+	}
+
+	activePersona := pipeline.GetPersona()
+	if activePersona != "goutoujunshi" {
+		t.Errorf("expected active persona goutoujunshi, got %s", activePersona)
+	}
+
+	// 3. 口语意图触发自动切槽测试 (通过 SubmitUserQuery 触发 "切到恋爱军师")
+	pipeline.SubmitUserQuery("切到恋爱军师")
+	time.Sleep(30 * time.Millisecond)
+
+	if switchedPersona != "goutoujunshi" {
+		t.Errorf("expected OnPersonaSwitched to be goutoujunshi, got %s", switchedPersona)
+	}
+
+	// 4. 热重载测试
+	reloaded := pipeline.ReloadSkills()
+	if reloaded < 1 {
+		t.Fatalf("expected reloaded skills >= 1, got %d", reloaded)
+	}
+}
+

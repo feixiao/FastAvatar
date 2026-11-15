@@ -315,3 +315,35 @@ func (p *Pipeline) EnableHardwareAudio(enable bool) {
 		C.audio_agent_pipeline_enable_hardware_audio(p.handle, C.bool(enable))
 	}
 }
+
+// LoadSkills dynamically loads external skill packages (e.g. assets/skills/goutoujunshi).
+func (p *Pipeline) LoadSkills(skillsDir string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil || skillsDir == "" {
+		return 0
+	}
+	cDir := C.CString(skillsDir)
+	defer C.free(unsafe.Pointer(cDir))
+	return int(C.ae_load_skills(p.handle, cDir))
+}
+
+// GetSkillCount returns the number of active registered skills.
+func (p *Pipeline) GetSkillCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil {
+		return 0
+	}
+	return int(C.ae_get_skill_count(p.handle))
+}
+
+// ReloadSkills reloads external skills from disk without stopping the pipeline.
+func (p *Pipeline) ReloadSkills() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil {
+		return 0
+	}
+	return int(C.ae_reload_skills(p.handle))
+}
