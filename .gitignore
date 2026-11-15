@@ -1,6 +1,9 @@
 # Binaries & Build
 build/bin/
 core/build/
+ae/build/
+ae/core/build/
+ae/harness/build/
 bin/
 lib/
 *.exe

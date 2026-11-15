@@ -219,6 +219,10 @@ void AudioAgentPipeline::TriggerBargeIn() {
             observer_.on_barge_in(spoken_so_far);
         }
 
+        if (observer_.on_turn_completed && !current_user_query_.empty()) {
+            observer_.on_turn_completed(current_user_query_, spoken_so_far, true);
+        }
+
         // 第 5 步：状态切换回倾听中
         SetState(AgentState::LISTENING);
     }
@@ -324,6 +328,9 @@ void AudioAgentPipeline::FinishCloudTurn() {
 
     if (!cloud_assistant_response_.empty() && !current_user_query_.empty()) {
         memory_.AddTurn(current_user_query_, cloud_assistant_response_);
+        if (observer_.on_turn_completed) {
+            observer_.on_turn_completed(current_user_query_, cloud_assistant_response_, false);
+        }
     }
     cloud_chunker_.reset();
 }
@@ -585,6 +592,9 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
         // 若未被打断，记录该完整轮次至 L1 记忆
         if (!full_assistant_response.empty() && !IsBargeInAborted()) {
             memory_.AddTurn(query, full_assistant_response, false);
+            if (observer_.on_turn_completed) {
+                observer_.on_turn_completed(query, full_assistant_response, false);
+            }
         }
     }
 }

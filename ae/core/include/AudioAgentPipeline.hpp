@@ -35,6 +35,7 @@ struct PipelineObserver {
     std::function<void(const std::string& fallback_reason)> on_watchdog_fallback;
     std::function<void(const LlmStats& stats)> on_llm_stats;
     std::function<void(const std::string& persona_id, const std::string& persona_name)> on_persona_switched;
+    std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted)> on_turn_completed;
 };
 
 /**
@@ -136,7 +137,27 @@ public:
 
 
     ThreeTierMemory& GetMemory() { return memory_; }
+    const ThreeTierMemory& GetMemory() const { return memory_; }
     const std::string& GetSpokenTextAccumulator() const { return spoken_text_accumulator_; }
+
+    void InjectFacts(const std::vector<MemoryFact>& facts) {
+        memory_.InjectFacts(facts);
+    }
+    void AddFact(const std::string& fact) {
+        memory_.AddFact(fact);
+    }
+    std::vector<std::string> GetAllFacts() const {
+        return memory_.GetAllFacts();
+    }
+    std::vector<DialogueTurn> GetActiveTurns() const {
+        return memory_.GetActiveTurns();
+    }
+    std::string FormatPromptContext(const std::string& current_query) const {
+        return memory_.FormatPromptContext(current_query);
+    }
+    void SetOnFactAdded(std::function<void(const MemoryFact&)> cb) {
+        memory_.SetOnFactAdded(std::move(cb));
+    }
 
     void SetObserver(PipelineObserver observer) {
         observer_ = std::move(observer);

@@ -18,7 +18,11 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     add_compile_options(-march=armv8.2-a+dotprod+fp16)
 endif()
 
-set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../core")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../ae/core")
+    set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../ae/core")
+else()
+    set(CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../core")
+endif()
 
 # Header include search directories
 include_directories(

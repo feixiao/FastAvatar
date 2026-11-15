@@ -1,0 +1,134 @@
+#include "MemoryExtractor.hpp"
+
+#include <chrono>
+
+namespace avatar_harness {
+
+static int64_t GetCurrentTimeMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+}
+
+MemoryExtractor::MemoryExtractor(
+    std::shared_ptr<MemoryStore> store,
+    std::function<void(const audio_agent::MemoryFact&)> on_fact_extracted
+) : store_(std::move(store)), on_fact_extracted_(std::move(on_fact_extracted)) {}
+
+MemoryExtractor::~MemoryExtractor() {
+    Stop();
+}
+
+void MemoryExtractor::Start() {
+    if (is_running_.load(std::memory_order_acquire)) return;
+    is_running_.store(true, std::memory_order_release);
+    worker_thread_ = std::thread(&MemoryExtractor::WorkerLoop, this);
+}
+
+void MemoryExtractor::Stop() {
+    if (!is_running_.load(std::memory_order_acquire)) return;
+    is_running_.store(false, std::memory_order_release);
+    queue_cv_.notify_all();
+    if (worker_thread_.joinable()) {
+        worker_thread_.join();
+    }
+}
+
+void MemoryExtractor::EnqueueTurn(std::string user_query, std::string assistant_response, bool was_interrupted) {
+    if (user_query.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(queue_mtx_);
+        queue_.push(TurnData{std::move(user_query), std::move(assistant_response), was_interrupted});
+    }
+    queue_cv_.notify_one();
+}
+
+std::vector<std::pair<std::string, std::string>> MemoryExtractor::ExtractHeuristicFacts(const std::string& query) {
+    std::vector<std::pair<std::string, std::string>> facts;
+
+    // 1. 音乐喜好
+    if (query.find("最喜欢听") != std::string::npos) {
+        size_t pos = query.find("最喜欢听");
+        std::string music = query.substr(pos + std::string("最喜欢听").size());
+        if (!music.empty()) {
+            facts.emplace_back("preference.music", "用户最喜欢听：" + music);
+        }
+    } else if (query.find("喜欢听") != std::string::npos) {
+        size_t pos = query.find("喜欢听");
+        std::string music = query.substr(pos + std::string("喜欢听").size());
+        if (!music.empty()) {
+            facts.emplace_back("preference.music", "用户喜欢听：" + music);
+        }
+    }
+
+    // 2. 饮品/食物
+    if (query.find("常喝") != std::string::npos) {
+        size_t pos = query.find("常喝");
+        std::string drink = query.substr(pos + std::string("常喝").size());
+        if (!drink.empty()) {
+            facts.emplace_back("preference.drink", "用户常喝：" + drink);
+        }
+    }
+
+    // 3. 居住/城市
+    if (query.find("我住在") != std::string::npos) {
+        size_t pos = query.find("我住在");
+        std::string loc = query.substr(pos + std::string("我住在").size());
+        if (!loc.empty()) {
+            facts.emplace_back("identity.location", "用户居住在：" + loc);
+        }
+    }
+
+    // 4. 职业
+    if (query.find("我是做") != std::string::npos && query.find("的") != std::string::npos) {
+        size_t pos = query.find("我是做");
+        size_t end = query.find("的", pos);
+        if (end > pos) {
+            std::string job = query.substr(pos + std::string("我是做").size(), end - (pos + std::string("我是做").size()));
+            if (!job.empty()) {
+                facts.emplace_back("work.occupation", "用户职业：" + job);
+            }
+        }
+    }
+
+    return facts;
+}
+
+void MemoryExtractor::WorkerLoop() {
+    while (is_running_.load(std::memory_order_acquire)) {
+        TurnData turn;
+        {
+            std::unique_lock<std::mutex> lock(queue_mtx_);
+            queue_cv_.wait(lock, [this]() {
+                return !queue_.empty() || !is_running_.load(std::memory_order_acquire);
+            });
+            if (!is_running_.load(std::memory_order_acquire)) break;
+            turn = std::move(queue_.front());
+            queue_.pop();
+        }
+
+        // 仅在对话未被打断，或打断前已形成有效用户意图时抽取
+        auto extracted = ExtractHeuristicFacts(turn.user_query);
+        if (extracted.empty()) continue;
+
+        bool updated = false;
+        for (const auto& item : extracted) {
+            if (store_) {
+                store_->AddFact(item.second);
+                updated = true;
+            }
+            if (on_fact_extracted_) {
+                audio_agent::MemoryFact mf;
+                mf.fact_text = item.second;
+                mf.created_at_ms = GetCurrentTimeMs();
+                on_fact_extracted_(mf);
+            }
+        }
+
+        if (updated && store_) {
+            store_->Save();
+        }
+    }
+}
+
+} // namespace avatar_harness

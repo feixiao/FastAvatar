@@ -71,6 +71,24 @@ public:
     // Directly insert an L3 fact
     void AddFact(const std::string& fact);
 
+    // Inject persisted L3 facts (e.g. from Harness/Storage on startup)
+    void InjectFacts(const std::vector<MemoryFact>& facts);
+
+    // Register callback for when a new L3 fact is generated/added
+    void SetOnFactAdded(std::function<void(const MemoryFact&)> cb) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        on_fact_added_ = std::move(cb);
+    }
+
+    // Remove fact by exact text match or substring
+    bool RemoveFact(const std::string& fact_text);
+
+    // Clear all L3 facts
+    void ClearFacts();
+
+    // Get all stored fact objects (with timestamps)
+    std::vector<MemoryFact> GetAllFactObjects() const;
+
     // Retrieve relevant facts for a query (top_k)
     std::vector<std::string> RetrieveRelevantFacts(const std::string& query, size_t top_k = 2) const;
 
@@ -104,6 +122,7 @@ private:
 
     // L3: Long-term core facts
     std::vector<MemoryFact> l3_facts_;
+    std::function<void(const MemoryFact&)> on_fact_added_;
 };
 
 } // namespace audio_agent

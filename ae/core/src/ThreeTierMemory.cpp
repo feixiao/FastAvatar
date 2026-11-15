@@ -156,7 +156,14 @@ bool ThreeTierMemory::MaybeTriggerIdleSummarization(int64_t current_time_ms) {
         MemoryFact fact;
         fact.fact_text = summary;
         fact.created_at_ms = current_time_ms;
-        l3_facts_.push_back(std::move(fact));
+        std::function<void(const MemoryFact&)> cb;
+        {
+            l3_facts_.push_back(fact);
+            cb = on_fact_added_;
+        }
+        if (cb) {
+            cb(fact);
+        }
         return true;
     }
 
@@ -167,11 +174,68 @@ bool ThreeTierMemory::MaybeTriggerIdleSummarization(int64_t current_time_ms) {
  * @brief 手动持久化一条长期事实/用户画像偏好至 L3 记忆池
  */
 void ThreeTierMemory::AddFact(const std::string& fact) {
-    std::lock_guard<std::mutex> lock(mtx_);
     MemoryFact mf;
-    mf.fact_text = fact;
-    mf.created_at_ms = GetCurrentTimeMs();
-    l3_facts_.push_back(std::move(mf));
+    std::function<void(const MemoryFact&)> cb;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        mf.fact_text = fact;
+        mf.created_at_ms = GetCurrentTimeMs();
+        l3_facts_.push_back(mf);
+        cb = on_fact_added_;
+    }
+    if (cb) {
+        cb(mf);
+    }
+}
+
+/**
+ * @brief 批量注入持久化事实库 (启动时由外部存储灌入)
+ */
+void ThreeTierMemory::InjectFacts(const std::vector<MemoryFact>& facts) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (const auto& f : facts) {
+        bool exists = false;
+        for (const auto& cur : l3_facts_) {
+            if (cur.fact_text == f.fact_text) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            l3_facts_.push_back(f);
+        }
+    }
+}
+
+/**
+ * @brief 删除包含指定文本的长期事实
+ */
+bool ThreeTierMemory::RemoveFact(const std::string& fact_text) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    auto it = std::remove_if(l3_facts_.begin(), l3_facts_.end(), [&](const MemoryFact& f) {
+        return f.fact_text == fact_text || f.fact_text.find(fact_text) != std::string::npos;
+    });
+    if (it != l3_facts_.end()) {
+        l3_facts_.erase(it, l3_facts_.end());
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief 清空所有 L3 事实
+ */
+void ThreeTierMemory::ClearFacts() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    l3_facts_.clear();
+}
+
+/**
+ * @brief 获取所有长期事实结构对象
+ */
+std::vector<MemoryFact> ThreeTierMemory::GetAllFactObjects() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return l3_facts_;
 }
 
 /**
