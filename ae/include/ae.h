@@ -124,6 +124,7 @@ AE_API size_t ae_load_characters(ae_engine_t* engine, const char* characters_dir
 AE_API size_t ae_get_character_count(const ae_engine_t* engine);
 AE_API bool ae_set_active_character(ae_engine_t* engine, const char* character_id);
 AE_API size_t ae_reload_characters(ae_engine_t* engine);
+AE_API char* ae_assemble_prompt(ae_engine_t* engine, const char* query, bool is_edge_slm);
 
 // =============================================================
 // 向后兼容符号定义 (Backward Compatibility Aliases)
@@ -208,6 +209,7 @@ AE_API size_t harness_load_characters(harness_t* handle, const char* characters_
 AE_API size_t harness_get_character_count(const harness_t* handle);
 AE_API bool harness_set_active_character(harness_t* handle, const char* character_id);
 AE_API size_t harness_reload_characters(harness_t* handle);
+AE_API char* harness_assemble_prompt(harness_t* handle, const char* query, bool is_edge_slm);
 AE_API void harness_free_string(char* str);
 
 #ifdef __cplusplus

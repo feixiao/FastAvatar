@@ -579,6 +579,27 @@ void TestCharacterRegistryAndSoulEngine() {
     size_t reloaded = harness_reload_characters(handle);
     ASSERT_TRUE(reloaded >= 2);
 
+    // 6. Soul-as-Host + Skill-as-Plugin 动态复合装配测试 (宿主大白 + 技能插件)
+    ASSERT_TRUE(harness_set_active_character(handle, "baymax"));
+    size_t s_loaded = harness_load_skills(handle, (fs::exists("assets/skills") ? "assets/skills" : "../../assets/skills"));
+    ASSERT_TRUE(s_loaded >= 2);
+
+    // 大白作为宿主，提问命中狗头军师触发词
+    char* prompt_c = harness_assemble_prompt(handle, "大白，她只回了个‘哦’，这段聊天记录怎么回？", /*is_edge_slm=*/true);
+    ASSERT_TRUE(prompt_c != nullptr);
+    std::string combined_edge(prompt_c);
+    harness_free_string(prompt_c);
+
+    // 验证第一层 (Soul): 必须保留大白身份与口语铁律
+    ASSERT_TRUE(combined_edge.find("你是大白（Baymax）") != std::string::npos);
+    ASSERT_TRUE(combined_edge.find("两句以内") != std::string::npos);
+    // 验证第二层 (Skill Plugin): 动态叠加狗头军师策略
+    ASSERT_TRUE(combined_edge.find("【辅助技能策略参考 (goutoujunshi)】") != std::string::npos);
+    ASSERT_TRUE(combined_edge.find("降低回复频率") != std::string::npos);
+    // 验证角色锚定指示
+    ASSERT_TRUE(combined_edge.find("请始终保持你的角色身份") != std::string::npos);
+    ASSERT_TRUE(combined_edge.size() < 1600);
+
     harness_destroy(handle);
     fs::remove_all(test_dir);
 

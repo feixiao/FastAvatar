@@ -153,6 +153,48 @@ void Harness::Stop() {
     }
 }
 
+std::string Harness::AssembleCombinedPrompt(const std::string& query, bool is_edge_slm) const {
+    if (!pipeline_) return "";
+
+    auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+    std::string char_id = active_slot.id;
+    std::string prompt;
+
+    // 1. 第一层：宿主灵魂 (Soul Layer)
+    // 优先从 CharacterRegistry 获取角色基底；若未注册则从 PersonaSlot 或系统默认回退
+    if (character_registry_ && character_registry_->HasCharacter(char_id)) {
+        prompt = character_registry_->AssembleCharacterPrompt(char_id, query, is_edge_slm);
+    } else if (skill_registry_ && skill_registry_->HasSkill(char_id)) {
+        prompt = skill_registry_->AssembleSkillPrompt(char_id, query, is_edge_slm ? 200 : 1500, is_edge_slm);
+    } else {
+        prompt = pipeline_->GetMemory().GetSystemPrompt();
+        if (prompt.empty()) {
+            prompt = active_slot.system_prompt;
+        }
+    }
+
+    // 2. 第二层：动态外挂技能叠加 (Skill Plugin Layer)
+    if (skill_registry_) {
+        std::string matched_skill = skill_registry_->MatchTrigger(query);
+        // 如果命中外部技能且该技能不是当前角色本我
+        if (!matched_skill.empty() && matched_skill != char_id) {
+            size_t budget = is_edge_slm ? 250 : 1200;
+            std::string skill_snippet = skill_registry_->ExtractSkillAdvice(matched_skill, query, budget, is_edge_slm);
+            if (!skill_snippet.empty()) {
+                if (is_edge_slm) {
+                    prompt += "\n\n【辅助技能策略参考 (" + matched_skill + ")】:\n" + skill_snippet +
+                              "\n重要指示：请始终保持你的角色身份、语气与字数铁律输出该建议。";
+                } else {
+                    prompt += "\n\n【外部领域技能知识库参考 (" + matched_skill + ")】:\n" + skill_snippet +
+                              "\n注意：请始终以你当前的角色身份与说话风格组织语言，严禁跳出角色。";
+                }
+            }
+        }
+    }
+
+    return prompt;
+}
+
 void Harness::SubmitQuery(const std::string& query) {
     if (query.empty() || !pipeline_) return;
 
@@ -176,47 +218,18 @@ void Harness::SubmitQuery(const std::string& query) {
         auto history = pipeline_->GetActiveTurns();
         auto relevant_facts = pipeline_->GetMemory().RetrieveRelevantFacts(query, 3);
         std::string profile_prompt = memory_store_ ? memory_store_->FormatMemoryPrompt() : "";
-        std::string sys_prompt = pipeline_->GetMemory().GetSystemPrompt();
 
-        // 若当前处于外部角色灵魂模式，动态装配角色 System Prompt
-        if (character_registry_) {
-            auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
-            CharacterManifest active_char;
-            if (character_registry_->GetCharacter(active_slot.id, active_char)) {
-                sys_prompt = character_registry_->AssembleCharacterPrompt(active_slot.id, query, /*is_edge_slm=*/false);
-            }
-        }
-
-        // Progressive Disclosure: 若当前处于外部技能模式，动态按需装配知识库切片
-        if (skill_registry_) {
-            auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
-            SkillManifest active_skill;
-            if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
-                sys_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 1500, /*is_edge_slm=*/false);
-            }
-        }
+        // 动态装配宿主灵魂与外挂技能复合 Prompt
+        std::string sys_prompt = AssembleCombinedPrompt(query, /*is_edge_slm=*/false);
 
         cloud_bridge_->ExecuteCloudTurnAsync(query, sys_prompt, history, relevant_facts, profile_prompt);
         return;
     }
 
-    // 4. 端侧 SLM 快环或系统指令 (若处于角色/技能模式，注入专为 3B 深度蒸馏的 Prompt 与专属交互协议)
+    // 4. 端侧 SLM 快环或系统指令 (若处于角色/技能模式，注入专为 3B 深度蒸馏的复合 Prompt 与交互协议)
     if (decision.route == ExecutionRoute::EDGE_SLM) {
-        auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
-        if (character_registry_) {
-            CharacterManifest active_char;
-            if (character_registry_->GetCharacter(active_slot.id, active_char)) {
-                std::string edge_prompt = character_registry_->AssembleCharacterPrompt(active_slot.id, query, /*is_edge_slm=*/true);
-                pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
-            }
-        }
-        if (skill_registry_) {
-            SkillManifest active_skill;
-            if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
-                std::string edge_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 200, /*is_edge_slm=*/true);
-                pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
-            }
-        }
+        std::string edge_prompt = AssembleCombinedPrompt(query, /*is_edge_slm=*/true);
+        pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
     }
     pipeline_->SubmitUserQuery(query);
 }

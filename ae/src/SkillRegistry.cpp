@@ -261,7 +261,7 @@ std::string SkillRegistry::MatchTrigger(const std::string& query) const {
     return "";
 }
 
-std::string SkillRegistry::AssembleSkillPrompt(
+std::string SkillRegistry::ExtractSkillAdvice(
     const std::string& skill_id,
     const std::string& query,
     size_t max_knowledge_chars,
@@ -269,71 +269,61 @@ std::string SkillRegistry::AssembleSkillPrompt(
 ) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = skills_.find(skill_id);
-    if (it == skills_.end()) return "";
+    if (it == skills_.end() || query.empty()) return "";
 
     const auto& skill = it->second;
 
-    // 端侧 3B 极速小模型专属路径: 极致剪裁上下文 (<250 Tokens)，防 OOM / 消除长 Prefill 时延
     if (is_edge_slm) {
-        std::string prompt = !skill.edge_prompt.empty() ? skill.edge_prompt : skill.system_prompt;
-        if (query.empty()) return prompt;
-
-        // 微规则轻量匹配 (仅注入一条 25~30 字高密度微锦囊，零文件读写 I/O 开销)
         if (skill_id == "serenechat") {
             if (query.find("累") != std::string::npos || query.find("加班") != std::string::npos || query.find("困") != std::string::npos) {
-                prompt += "\n\n【女友贴心】：给温柔安慰，提醒对方歇会儿，主动递关怀。";
+                return "【女友贴心】：给温柔安慰，提醒对方歇会儿，主动递关怀。";
             } else if (query.find("开心") != std::string::npos || query.find("棒") != std::string::npos || query.find("好消息") != std::string::npos) {
-                prompt += "\n\n【女友贴心】：真诚替对方开心鼓劲，约定吃好吃的犒劳。";
+                return "【女友贴心】：真诚替对方开心鼓劲，约定吃好吃的犒劳。";
             } else if (query.find("难受") != std::string::npos || query.find("委屈") != std::string::npos || query.find("伤心") != std::string::npos) {
-                prompt += "\n\n【女友贴心】：耐心陪伴倾听，温柔安抚，表达一直在身边。";
+                return "【女友贴心】：耐心陪伴倾听，温柔安抚，表达一直在身边。";
             } else if (query.find("晚安") != std::string::npos || query.find("睡") != std::string::npos) {
-                prompt += "\n\n【女友贴心】：轻声说晚安，提醒放下手机，温馨哄睡。";
+                return "【女友贴心】：轻声说晚安，提醒放下手机，温馨哄睡。";
             } else if (query.find("早") != std::string::npos) {
-                prompt += "\n\n【女友贴心】：元气问早，提醒吃早餐，开启美好一天。";
+                return "【女友贴心】：元气问早，提醒吃早餐，开启美好一天。";
             }
         } else {
             if (query.find("吵架") != std::string::npos || query.find("矛盾") != std::string::npos || query.find("生气") != std::string::npos) {
-                prompt += "\n\n【微锦囊】：先认对方情绪，不反驳细节，给出一句台阶让气氛降温。";
+                return "【微锦囊】：先认对方情绪，不反驳细节，给出一句台阶让气氛降温。";
             } else if (query.find("冷淡") != std::string::npos || query.find("敷衍") != std::string::npos || query.find("不理") != std::string::npos || query.find("哦") != std::string::npos) {
-                prompt += "\n\n【微锦囊】：降低回复频率，不发连珠炮追问，以轻松开放句收尾。";
+                return "【微锦囊】：降低回复频率，不发连珠炮追问，以轻松开放句收尾。";
             } else if (query.find("约会") != std::string::npos || query.find("见面") != std::string::npos || query.find("吃饭") != std::string::npos || query.find("看电影") != std::string::npos) {
-                prompt += "\n\n【微锦囊】：由模糊试探转为具体时间地点，理由日常化，留出退路。";
+                return "【微锦囊】：由模糊试探转为具体时间地点，理由日常化，留出退路。";
             } else if (query.find("夸") != std::string::npos || query.find("好感") != std::string::npos || query.find("破冰") != std::string::npos) {
-                prompt += "\n\n【微锦囊】：夸具体审美或细节，不夸泛泛长相，带幽默互动。";
+                return "【微锦囊】：夸具体审美或细节，不夸泛泛长相，带幽默互动。";
             } else if (query.find("分手") != std::string::npos || query.find("内耗") != std::string::npos || query.find("纠结") != std::string::npos) {
-                prompt += "\n\n【微锦囊】：看对方真实投入而非口头承诺，不把得到某人当唯一胜利。";
+                return "【微锦囊】：看对方真实投入而非口头承诺，不把得到某人当唯一胜利。";
             }
         }
-        return prompt;
+        return "";
     }
 
-    std::string prompt = skill.system_prompt;
-
-    // 若未指定知识目录或当前问题为空，直接返回基底 prompt
-    if (skill.knowledge_dir.empty() || query.empty() || skill.root_dir.empty()) {
-        return prompt;
+    if (skill.knowledge_dir.empty() || skill.root_dir.empty()) {
+        return "";
     }
 
     try {
         fs::path knowledge_path = fs::path(skill.root_dir) / skill.knowledge_dir;
         if (!fs::exists(knowledge_path) || !fs::is_directory(knowledge_path)) {
-            return prompt;
+            return "";
         }
 
-        std::vector<std::pair<std::string, std::string>> matched_docs; // <filename, content>
+        std::vector<std::pair<std::string, std::string>> matched_docs;
         size_t accumulated_chars = 0;
 
         for (const auto& entry : fs::recursive_directory_iterator(knowledge_path)) {
             if (entry.is_regular_file() && entry.path().extension() == ".md") {
                 std::string filename = entry.path().stem().string();
 
-                // 启发式匹配：如果文件名中的关键词在用户提问中出现
-                bool match = false;
-                // 分词或子串探测 (如 "聊天", "吵架", "夸人", "拒绝", "约会", "冲突", "微信", "失衡")
                 static const std::vector<std::string> kDomainKeywords = {
                     "聊天", "吵架", "夸人", "接话", "冲突", "分手", "冷淡", "约会", "礼物", "追求", "MBTI", "依恋", "拒绝", "气场", "办事", "逻辑"
                 };
 
+                bool match = false;
                 for (const auto& kw : kDomainKeywords) {
                     if (query.find(kw) != std::string::npos && filename.find(kw) != std::string::npos) {
                         match = true;
@@ -344,7 +334,6 @@ std::string SkillRegistry::AssembleSkillPrompt(
                 if (match) {
                     std::string content = fs_->ReadFile(entry.path().string());
                     if (!content.empty()) {
-                        // 裁剪前导 frontmatter 和超长内容
                         if (content.size() > 800) {
                             content = content.substr(0, 800) + "\n...[已截断]...";
                         }
@@ -359,16 +348,39 @@ std::string SkillRegistry::AssembleSkillPrompt(
         }
 
         if (!matched_docs.empty()) {
-            prompt += "\n\n【领域参考知识与应对原则 (按需检索)】:";
+            std::string advice = "【领域参考知识与应对原则 (按需检索)】:";
             for (const auto& [fname, doc] : matched_docs) {
-                prompt += "\n\n--- 策略依据: " + fname + " ---\n" + doc;
+                advice += "\n\n--- 策略依据: " + fname + " ---\n" + doc;
             }
+            return advice;
         }
     } catch (...) {
         // 容错降级
     }
 
-    return prompt;
+    return "";
+}
+
+std::string SkillRegistry::AssembleSkillPrompt(
+    const std::string& skill_id,
+    const std::string& query,
+    size_t max_knowledge_chars,
+    bool is_edge_slm
+) const {
+    std::string base_prompt;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = skills_.find(skill_id);
+        if (it == skills_.end()) return "";
+        base_prompt = is_edge_slm ? 
+            (!it->second.edge_prompt.empty() ? it->second.edge_prompt : it->second.system_prompt) : 
+            it->second.system_prompt;
+    }
+    std::string advice = ExtractSkillAdvice(skill_id, query, max_knowledge_chars, is_edge_slm);
+    if (!advice.empty()) {
+        base_prompt += "\n\n" + advice;
+    }
+    return base_prompt;
 }
 
 void SkillRegistry::SyncToPersonaManager(audio_agent::CompanionPersonaManager& persona_mgr) {

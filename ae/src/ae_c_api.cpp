@@ -330,6 +330,11 @@ size_t ae_reload_characters(ae_engine_t* engine) {
     return count;
 }
 
+char* ae_assemble_prompt(ae_engine_t* engine, const char* query, bool is_edge_slm) {
+    if (!engine || !engine->harness || !query) return DuplicateString("");
+    return DuplicateString(engine->harness->AssembleCombinedPrompt(query, is_edge_slm));
+}
+
 // =============================================================
 // Backward Compatibility Implementation
 // =============================================================
@@ -442,4 +447,5 @@ size_t harness_load_characters(harness_t* handle, const char* characters_dir) { 
 size_t harness_get_character_count(const harness_t* handle) { return ae_get_character_count(handle); }
 bool harness_set_active_character(harness_t* handle, const char* character_id) { return ae_set_active_character(handle, character_id); }
 size_t harness_reload_characters(harness_t* handle) { return ae_reload_characters(handle); }
+char* harness_assemble_prompt(harness_t* handle, const char* query, bool is_edge_slm) { return ae_assemble_prompt(handle, query, is_edge_slm); }
 void harness_free_string(char* str) { ae_free_string(str); }

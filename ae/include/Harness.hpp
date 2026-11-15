@@ -91,6 +91,11 @@ public:
     std::shared_ptr<SkillRegistry> GetSkillRegistry() const { return skill_registry_; }
     std::shared_ptr<CharacterRegistry> GetCharacterRegistry() const { return character_registry_; }
 
+    /**
+     * @brief 动态装配宿主灵魂与外挂技能复合 Prompt (Soul-as-Host, Skill-as-Plugin)
+     */
+    std::string AssembleCombinedPrompt(const std::string& query, bool is_edge_slm) const;
+
     void SetObserver(audio_agent::PipelineObserver observer);
 
 private:

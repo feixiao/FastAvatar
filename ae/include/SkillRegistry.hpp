@@ -103,6 +103,16 @@ public:
     ) const;
 
     /**
+     * @brief 提取纯技能领域知识或微规则切片 (不含技能自身角色设定，专供宿主 Soul 外挂插件叠加)
+     */
+    std::string ExtractSkillAdvice(
+        const std::string& skill_id,
+        const std::string& query = "",
+        size_t max_knowledge_chars = 1500,
+        bool is_edge_slm = false
+    ) const;
+
+    /**
      * @brief 将已加载的技能批量同步注册到伴侣人格中枢
      */
     void SyncToPersonaManager(audio_agent::CompanionPersonaManager& persona_mgr);
