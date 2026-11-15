@@ -10,6 +10,36 @@ Avatar 是一套**端云协同、双环驱动（Dual-Loop）、全链路文本�
 
 ---
 
+## 🧩 语音 AI 核心流水线与宏观大模块 (Voice AI Pipeline)
+
+系统以全双工流式对话为核心，由标准的 **7 大语音 AI 宏观大模块** 串联构建：
+
+```mermaid
+flowchart LR
+    A["1. Audio I/O & AEC<br/>(音频采播 & 硬件回声消除)"] --> B["2. VAD<br/>(语音活动检测 / 开嗓判定)"]
+    B --> C["3. ASR<br/>(流式语音识别 / 实时转写)"]
+    C --> D{"4. NLU & LLM 大脑<br/>(端云双环分流中枢)"}
+    D -- "快环 (≤150ms): 记忆/人设/SLM" --> F["6. Unified Edge TTS<br/>(端侧统一神经发声)"]
+    D -- "慢环 (P50≤800ms): 云端认知推理" --> E["5. Sentence Splitter<br/>(流式断句微切器)"]
+    E --> F
+    F --> G["扬声器硬件播报<br/>(Speaker PCM Output)"]
+
+    B -. "用户插话 (开嗓打断)" .-> H["7. Barge-in Controller<br/>(全双工打断控制器)"]
+    H -- "清空待播 & 扬声器硬掐断 (≤80ms)" --> F
+    H -- "异步终止云端推理 (CancelFunc)" --> D
+```
+
+| 宏观大模块 | 核心职责 | 输入 / 输出 | 关键技术实现 |
+| :--- | :--- | :--- | :--- |
+| **1. Audio I/O & AEC** | 麦克风采音与扬声器放音，硬件回路回声消除，防喇叭自激啸叫 | 麦克风 PCM ➔ 纯净音频帧 | macOS CoreAudio / AVAudioEngine VoiceProcessing；Android Oboe (AAudio)；C++ FullDuplexAudioIO |
+| **2. VAD (语音活动检测)** | 实时开嗓/静音检测，输出音频能量 RMS，触发打断与压音 | 纯净 PCM ➔ 开嗓/闭嗓事件 | 离线双模能量门限 + Silero VAD / Sherpa-ONNX VAD；cmd/avatar-asr 能量计算 |
+| **3. ASR (流式语音识别)** | 实时连续流式转写，输出 Partial（临时）与 Final（最终）文本 | 语音音频流 ➔ 文本流 | macOS 原生 Swift ASR (`AVAudioEngine` + `SFSpeechRecognizer`)；Android/C++ `sherpa-onnx` (Zipformer) |
+| **4. NLU & LLM 大脑** | 语义理解与意图决策；端侧极速快环（短路拦截）+ 云端深度慢环 | 转写文本 ➔ 控制指令 / Token 流 | 端侧 `FastDispatcher` / `IntentArbiter`（<1ms 意图短路）；云端 Go 实时网关 (`server/` SSE Token 流) |
+| **5. Sentence Splitter** | 流式分词切句，首句 4~6 字微切分送 TTS，后续平滑合并，降低首字延迟 | LLM Token 文本流 ➔ 标点断句块 | `internal/splitter` (SentenceSplitter)；Android `SentenceChunker`；C++ `StreamingSentenceChunker` |
+| **6. Unified Edge TTS** | 端侧统一发声底座，无论快环慢环 100% 收口端侧离线合成，根除音色割裂 | 文本句子 ➔ 播放 PCM 流 | `internal/tts` (Sherpa-ONNX 离线神经语音合成 / macOS say)；Android 原生 TTS |
+| **7. Barge-in Controller** | 全双工打断仲裁中枢，边听边说随时插话 | 开嗓信号 ➔ 打断控制信令 | 扬声器硬掐断 + 待播队列清空（≤80ms）+ 云端生成协程取消 (`/api/v1/session/interrupt`) |
+---
+
 ## 🌟 核心特性
 
 - ⚡️ **端云双环 + 全链路传文本架构 (Dual-Loop & Text Streaming)**：
@@ -133,5 +163,6 @@ make test-e2e
 - 📘 **[01 通用 Agent 端云协同 Harness 架构与技术实现白皮书](docs/ai-agent-harness-architecture.md)**：智能座舱与通用 Agent Runtime 线束体系、车规安全互锁、双环协同设计。
 - ⚡️ **[02 个人语音助手 Harness 与跨端端云架构设计规范](docs/personal-voice-agent-harness-spec.md)**：全双工流式状态机、去 WebRTC 单通道 gRPC 架构、双级打断仲裁、三层闲时整固与移动端 ADPF 温控。
 - 🌐 **[AI Agent 实时音视频通信协议选型评估：WebRTC / LiveKit vs gRPC](docs/webrtc-livekit-vs-grpc-transport.md)**：端到端 Omni 语音模型、极薄客户端/IoT、多人协同会议、云端渲染数字人与弱网 QoS 场景的选型决策矩阵。
-- 📱 **[Android 移动端开发指南](android/README.md)**：Pixel 10 客户端构建、测试与前台服务配置。
+- 📱 **[03 端侧系统架构与组件技术说明规范 (Edge Architecture Specification)](docs/edge-client-architecture.md)**：以 Android / Pixel 10 & AAOS 为例，详细拆解 UI、前台常驻保活、声学 AEC、C-ABI 意图短路、JNI、C++17 原生 Harness、端侧神经推理与统一 TTS 等 11 大组成部分。
+- 🤖 **[Android 移动端开发指南](android/README.md)**：Pixel 10 客户端构建、测试与前台服务配置。
 - 🐋 **[Desktop Pet 桌面宠物与语音互动指南 (docs/desktop-pet.md)](docs/desktop-pet.md)**：macOS 桌面宠物交互规范、干饭动效、嘴型闭环、大肥鱼及全桌宠自由替换说明。
