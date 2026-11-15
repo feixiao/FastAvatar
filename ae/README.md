@@ -34,25 +34,42 @@ flowchart TB
         end
 
         subgraph Core["内层实时声学与计算管道 (Core Real-time Pipeline)"]
-            CorePipeline["全双工实时计算中枢 (Core Audio Pipeline)<br/>- 全双工状态机驱动 (空闲 / 倾听 / 思考 / 播报)<br/>- 声学前端感知 (VAD 能量开嗓判决 + 流式 ASR 转写)<br/>- 端侧极速大脑 (本地意图仲裁 + 端侧小模型推理 + 前缀 KV 复用)<br/>- 流式发声合成 (非对称微切句 + 统一神经 TTS 合成)<br/>- 全双工即时打断 (毫秒级放音掐断 <=80ms + KV 缓存回滚)<br/>- 三级认知记忆 (活跃对话轮次 + 闲暇语义归纳 + 事实检索)"]
+            direction TB
+            Perception["声学感知前端 (Perception Engine)<br/>- 麦克风采音无锁环形缓冲 (LockFree RingBuffer)<br/>- VAD 能量开嗓判决与 800ms 端点切断<br/>- 流式 ASR 实时语音识别转写"]
+            DecisionBrain["端侧意图与决策大脑 (On-Device Brain)<br/>- 零幻觉结构化意图仲裁 (Intent Arbiter)<br/>- 端侧轻量小模型推理 (MNN-LLM)<br/>- 系统提示词前缀缓存复用 (Prefix KV Reuse)"]
+            MemoryCore["三级内存认知系统 (Three-Tier Memory)<br/>- L1: 活跃对话轮次环形工作缓冲<br/>- L2: 淘汰对话闲暇语义归纳汇总<br/>- L3: 偏好事实库存储与语义检索"]
+            Synthesis["流式微切句与发声合成 (Speech Synthesis)<br/>- 非对称微断句 (首句 6 字节极速响应)<br/>- 静默拦截提取工具调用标签<br/>- 端侧统一神经语音合成输出 (24kHz)"]
+            BargeInCtrl["全双工打断仲裁中枢 (Barge-in Arbiter)<br/>- 毫秒级扬声器掐断放音 (<=80ms)<br/>- 端侧模型 KV 缓存精准截断回滚<br/>- TTFT 看门狗与 N-gram 幻觉熔断"]
         end
 
-        %% 核心协作流转
+        %% 数据流转与协同
+        Perception -->|流式转写文本| Router
+
         Router -->|显式记忆指令| ExplicitMemory
         ExplicitMemory -->|增删事实与画像| MemoryStore
-        MemoryStore -.->|冷启动载入 / 实时同步| CorePipeline
+        MemoryStore -.->|冷启动载入 / 实时同步| MemoryCore
 
         Router -->|云端慢环推理请求| CloudBridge
-        CloudBridge -->|流式 Token 实时回灌| CorePipeline
+        CloudBridge -->|流式 Token 实时回灌| Synthesis
 
-        Router -->|端侧极速快环调度| CorePipeline
+        Router -->|端侧极速快环调度| DecisionBrain
+        DecisionBrain -->|端侧 Token 输出| Synthesis
+        MemoryCore -.->|多轮历史与事实上下文| DecisionBrain
 
-        CorePipeline -->|对话轮次结束| MemoryExtractor
+        %% 全双工打断控制流
+        Perception -.->|播报中检测到用户开嗓| BargeInCtrl
+        BargeInCtrl -.->|1. 掐断放音与清空切句缓冲| Synthesis
+        BargeInCtrl -.->|2. 精准回滚 KV Cache 缓存| DecisionBrain
+        BargeInCtrl -.->|3. 异步终止云端流式连接| CloudBridge
+
+        %% 轮次结束与画像沉淀
+        Synthesis -->|对话轮次结束| MemoryExtractor
         MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
     end
 
+    Callers -->|麦克风采音输入 (16kHz PCM)| Perception
     Callers -->|文本查询投递 / 交互调度 / 状态监听| Router
-    Callers -->|音频流采推 / 播拉 / 全双工即时打断| CorePipeline
+    Synthesis -->|扬声器播音输出 (24kHz PCM)| Callers
 ```
 
 ---
