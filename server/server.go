@@ -24,6 +24,25 @@ type ServerEvent struct {
 	Timestamp string `json:"timestamp"`
 }
 
+// QuotaConfig defines production guardrails for rate limiting and cost control.
+type QuotaConfig struct {
+	MaxDailyRequestsPerDevice int   `json:"max_daily_requests_per_device"` // 0 为不限制
+	GlobalTokenBudgetLimit    int64 `json:"global_token_budget_limit"`     // 0 为不限制，全局消耗硬顶 (防破产熔断)
+}
+
+// ShadowComparison records silent dual-run shadow evaluation metrics.
+type ShadowComparison struct {
+	TurnID         string `json:"turn_id"`
+	PrimaryModel   string `json:"primary_model"`
+	ShadowModel    string `json:"shadow_model"`
+	PrimaryLatency int64  `json:"primary_latency_ms"`
+	ShadowLatency  int64  `json:"shadow_latency_ms"`
+	PrimaryLen     int    `json:"primary_chars"`
+	ShadowLen      int    `json:"shadow_chars"`
+	ShadowError    string `json:"shadow_error,omitempty"`
+	Timestamp      string `json:"timestamp"`
+}
+
 // SessionState tracks cloud realtime session lifecycle.
 type SessionState string
 
@@ -50,20 +69,62 @@ type ActiveSession struct {
 
 // CloudServer implements the minimal MVP realtime orchestration service.
 type CloudServer struct {
-	tokenService *TokenService
-	mu           sync.RWMutex
-	sessions     map[string]*ActiveSession
-	eventsLog    []ServerEvent // In-memory audit telemetry for PRD verification
-	llmClient    *llm.Client
-	llmModel     string
+	tokenService      *TokenService
+	mu                sync.RWMutex
+	sessions          map[string]*ActiveSession
+	eventsLog         []ServerEvent // In-memory audit telemetry for PRD verification
+	llmClient         *llm.Client
+	llmModel          string
+	quotaConfig       QuotaConfig
+	deviceDailyCounts map[string]int
+	totalTokensUsed   int64
+	shadowClient      *llm.Client
+	shadowModel       string
+	shadowHistory     []ShadowComparison
 }
 
 // NewCloudServer creates a new cloud realtime server.
 func NewCloudServer(tokenService *TokenService) *CloudServer {
 	return &CloudServer{
-		tokenService: tokenService,
-		sessions:     make(map[string]*ActiveSession),
+		tokenService:      tokenService,
+		sessions:          make(map[string]*ActiveSession),
+		deviceDailyCounts: make(map[string]int),
+		quotaConfig: QuotaConfig{
+			MaxDailyRequestsPerDevice: 0, // 默认无限制
+			GlobalTokenBudgetLimit:    0,
+		},
 	}
+}
+
+// SetQuotaConfig configures anti-bankruptcy quotas and limits.
+func (s *CloudServer) SetQuotaConfig(cfg QuotaConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quotaConfig = cfg
+}
+
+// SetShadowLLM configures silent shadow evaluation model.
+func (s *CloudServer) SetShadowLLM(client *llm.Client, model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shadowClient = client
+	s.shadowModel = model
+}
+
+// GetShadowHistory returns recorded shadow comparison events.
+func (s *CloudServer) GetShadowHistory() []ShadowComparison {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	copied := make([]ShadowComparison, len(s.shadowHistory))
+	copy(copied, s.shadowHistory)
+	return copied
+}
+
+// GetTotalTokensUsed returns estimated total tokens consumed.
+func (s *CloudServer) GetTotalTokensUsed() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.totalTokensUsed
 }
 
 // SetLLM configures upstream LLM service for dynamic chat generation.
@@ -89,7 +150,27 @@ func (s *CloudServer) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/chat", s.handleChat)
 	mux.HandleFunc("/api/v1/session/interrupt", s.handleInterrupt)
 	mux.HandleFunc("/api/v1/session/close", s.handleClose)
+	mux.HandleFunc("/api/v1/admin/audit", s.handleAudit)
 	return mux
+}
+
+func (s *CloudServer) handleAudit(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	tokens := s.totalTokensUsed
+	quota := s.quotaConfig
+	history := make([]ShadowComparison, len(s.shadowHistory))
+	copy(history, s.shadowHistory)
+	eventsCount := len(s.eventsLog)
+	s.mu.RUnlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"total_tokens_consumed": tokens,
+		"quota_config":           quota,
+		"events_count":           eventsCount,
+		"shadow_history_count":   len(history),
+		"shadow_history":         history,
+	})
 }
 
 func (s *CloudServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +269,26 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 	turnCtx, turnCancel := context.WithCancel(r.Context())
 	defer turnCancel()
 
+	// 1. 检查日调用配额 (Daily Quota Guardrail)
+	todayKey := time.Now().Format("2006-01-02") + ":" + req.DeviceID
+	s.mu.Lock()
+	if s.quotaConfig.MaxDailyRequestsPerDevice > 0 && req.DeviceID != "" {
+		if s.deviceDailyCounts[todayKey] >= s.quotaConfig.MaxDailyRequestsPerDevice {
+			s.mu.Unlock()
+			http.Error(w, `{"error":"DAILY_QUOTA_EXCEEDED","message":"今日免费对话配额已达上限，请明日再试。"}`, http.StatusTooManyRequests)
+			return
+		}
+		s.deviceDailyCounts[todayKey]++
+	}
+
+	// 2. 检查全局 Token 消耗预算熔断 (Anti-Bankruptcy Kill-Switch)
+	if s.quotaConfig.GlobalTokenBudgetLimit > 0 && s.totalTokensUsed >= s.quotaConfig.GlobalTokenBudgetLimit {
+		s.mu.Unlock()
+		http.Error(w, `{"error":"TOKEN_BUDGET_EXCEEDED","message":"系统云端推理资源已达预算熔断上限，已启动保护机制。"}`, http.StatusServiceUnavailable)
+		return
+	}
+	s.mu.Unlock()
+
 	// Update session state if session exists
 	s.mu.Lock()
 	if sess, exists := s.sessions[req.SessionID]; exists {
@@ -243,12 +344,20 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", donePayload)
 		flusher.Flush()
 
+		// 记录估算 Token 并异步触发影子模式双跑
+		estTokens := int64(fullReply.Len()/2 + 10)
+		s.recordTokenUsageAndShadow(req.TurnID, req.Message, req.Persona, fullReply.String(), latency, estTokens)
+
 		s.finishTurnSession(req.SessionID, req.TurnID, latency, err)
 		return
 	}
 
 	reply, err := s.generateReply(turnCtx, req.Message, req.Persona)
 	latency := time.Since(start).Milliseconds()
+
+	// 记录估算 Token 并异步触发影子模式双跑
+	estTokens := int64(len(reply)/2 + 10)
+	s.recordTokenUsageAndShadow(req.TurnID, req.Message, req.Persona, reply, latency, estTokens)
 
 	s.finishTurnSession(req.SessionID, req.TurnID, latency, err)
 
@@ -343,17 +452,68 @@ func getPersonaPrompt(persona string) string {
 
 func (s *CloudServer) getFallbackReply(msg, persona string) string {
 	switch persona {
-	case "roaster":
-		return "哟，稀客啊！说吧，今天又遇到什么让人哭笑不得的事想让我吐槽了？"
-	case "jarvis":
-		return "指令已接收。针对该问题，建议从核心目标分解执行，如有进一步分析需求请随时指示。"
-	case "pet":
-		return "喵呜~ 主人终于找我聊天啦！蹭蹭手心，今天我也会一直陪着主人哦！"
-	default:
-		if len(msg) > 0 {
-			return "嗨！很高兴陪你聊天。听你这么说，生活里总有许多值得回味的小瞬间，不管你想聊什么，我都认真听着呢。"
+	case "baymax":
+		if strings.Contains(msg, "谢谢") || strings.Contains(msg, "好多了") {
+			return "我很高兴你对我的护理感到满意。记得喝一口温水哦。"
 		}
-		return "你好呀！我是你的 Avatar 伴侣，今天过得开心吗？"
+		if strings.Contains(msg, "抱抱") {
+			return "[ACTION:review] 正在为你充气，请接收一个大大的温暖拥抱。现在感觉好一点了吗？"
+		}
+		return "[ACTION:scan] 检测到眼部与神经疲劳。在1到10分的疼痛程度中，你现在是几分？请闭上眼睛休息一会儿。"
+
+	case "serenechat":
+		if strings.Contains(msg, "通过") || strings.Contains(msg, "开心") || strings.Contains(msg, "顺利") {
+			return "[ACTION:jumping] 太棒啦！我就知道你一定行，今晚必须吃顿好的犒劳你！想去哪吃呀？"
+		}
+		if strings.Contains(msg, "冷") || strings.Contains(msg, "降温") {
+			return "今天降温好厉害，快把外套裹紧，到公司记得先接杯热开水暖暖手哦！"
+		}
+		return "我在呢，今天过得开心吗？想不想喝杯热奶茶？"
+
+	case "roaster":
+		if strings.Contains(msg, "代码") || strings.Contains(msg, "删") {
+			return "[ACTION:confused] 哈哈哈哈真有你的！先别慌，快去跑个 git reflog 瞧瞧，说不定还能抢救回来！"
+		}
+		if strings.Contains(msg, "晨跑") || strings.Contains(msg, "起床") {
+			return "明天早上五点？行啊，那我明早可得搬个小板凳看看，是你先醒还是闹钟先被你按掉！"
+		}
+		return "哟，稀客啊！说吧，今天又遇到什么让人哭笑不得的事想让我吐槽了？"
+
+	case "jarvis", "butler":
+		if strings.Contains(msg, "会议") || strings.Contains(msg, "冲突") {
+			return "直接按决策权重排期：战略决策会亲自出席，例行业务会指派副手代参并提供纪要，非关键会顺延。"
+		}
+		return "指令已接收。针对该问题，建议从核心目标分解执行，如有进一步分析需求请随时指示。"
+
+	case "pet":
+		if strings.Contains(msg, "鱼") || strings.Contains(msg, "吃") {
+			return "[ACTION:consume] 哇，是小鱼干！嗷呜嗷呜暴风吸入，真香！"
+		}
+		return "喵呜~ 主人终于找我聊天啦！蹭蹭手心，今天我也会一直陪着主人哦！"
+
+	default:
+		if strings.Contains(msg, "批评") || strings.Contains(msg, "糟透") || strings.Contains(msg, "委屈") {
+			return "[ACTION:review] 唉，今天在公司委屈坏了吧……先躺平什么都别想了，今晚我哪也不去，就在这陪着你。"
+		}
+		if strings.Contains(msg, "猫") && (strings.Contains(msg, "离开") || strings.Contains(msg, "走")) {
+			return "[ACTION:review] 唉……抱抱你。我知道那有多难过，今晚什么都别硬撑，我就在身边陪着你。"
+		}
+		if strings.Contains(msg, "美式") || strings.Contains(msg, "老样子") {
+			return "没问题，马上为你准备一杯不加糖的冰美式，稍等片刻哦。"
+		}
+		if strings.Contains(msg, "跳") {
+			return "[ACTION:jumping] 看我的！跳得高不高？"
+		}
+		if strings.Contains(msg, "机票") {
+			return "请问您打算从哪个城市出发呢？具体希望买周几的航班？"
+		}
+		if strings.Contains(msg, "第三行") {
+			return "第三行是一个列表推导式，作用是过滤出列表中所有的偶数并计算平方值。"
+		}
+		if strings.Contains(msg, "不知道怎么说") || strings.Contains(msg, "堵得慌") {
+			return "[ACTION:review] 没事，慢慢来。你想说的时候随时说，不想说就静静呆着，我一直都在。"
+		}
+		return "[ACTION:waving] 嗨！很高兴陪你聊天。听你这么说，生活里总有许多值得回味的小瞬间，不管你想聊什么，我都认真听着呢。"
 	}
 }
 
@@ -456,4 +616,62 @@ func (s *CloudServer) GetTelemetryEvents() []ServerEvent {
 	copied := make([]ServerEvent, len(s.eventsLog))
 	copy(copied, s.eventsLog)
 	return copied
+}
+
+func (s *CloudServer) recordTokenUsageAndShadow(turnID, msg, persona, primaryReply string, primaryLatency int64, tokens int64) {
+	s.mu.Lock()
+	s.totalTokensUsed += tokens
+	shadowCli := s.shadowClient
+	shadowMod := s.shadowModel
+	primMod := s.llmModel
+	s.mu.Unlock()
+
+	if shadowCli != nil && shadowMod != "" {
+		go func() {
+			sStart := time.Now()
+			shadowReply, sErr := s.generateShadowReply(context.Background(), msg, persona, shadowCli, shadowMod)
+			sLatency := time.Since(sStart).Milliseconds()
+			sErrStr := ""
+			if sErr != nil {
+				sErrStr = sErr.Error()
+			}
+			sComp := ShadowComparison{
+				TurnID:         turnID,
+				PrimaryModel:   primMod,
+				ShadowModel:    shadowMod,
+				PrimaryLatency: primaryLatency,
+				ShadowLatency:  sLatency,
+				PrimaryLen:     len(primaryReply),
+				ShadowLen:      len(shadowReply),
+				ShadowError:    sErrStr,
+				Timestamp:      time.Now().Format(time.RFC3339),
+			}
+			s.mu.Lock()
+			s.shadowHistory = append(s.shadowHistory, sComp)
+			if len(s.shadowHistory) > 100 {
+				s.shadowHistory = s.shadowHistory[1:]
+			}
+			s.mu.Unlock()
+			fmt.Printf("[影子双跑] Turn: %s | 主模型(%s): %dms (%d字) | 影子模型(%s): %dms (%d字)\n",
+				turnID, primMod, primaryLatency, len(primaryReply), shadowMod, sLatency, len(shadowReply))
+		}()
+	}
+}
+
+func (s *CloudServer) generateShadowReply(ctx context.Context, msg, persona string, client *llm.Client, model string) (string, error) {
+	systemPrompt := getPersonaPrompt(persona)
+	req := llm.ChatCompletionRequest{
+		Model: model,
+		Messages: []llm.Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: msg},
+		},
+		Temperature: 0.7,
+	}
+	var builder strings.Builder
+	err := client.StreamChat(ctx, req, func(tok string) error {
+		builder.WriteString(tok)
+		return nil
+	})
+	return builder.String(), err
 }

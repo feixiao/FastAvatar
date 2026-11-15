@@ -71,6 +71,14 @@ func (f *FastPathHandler) Evaluate(userInput string) (handled bool, confirmation
 	if f.dispatcher != nil {
 		route := f.dispatcher.Evaluate(userInput, consented, online)
 		switch route.Target {
+		case dispatcher.RouteSafetyIntervene:
+			reply, _ := route.Slots["reply"].(string)
+			if reply == "" {
+				reply = "如果你正在经历痛苦，请一定记住你不是一个人。请立即拨打心理危机援助热线 400-161-9995 或 120。我们随时都在，请先深呼吸，让我陪着你。"
+			}
+			fmt.Printf("[端云分流] 决策: 【危机安全红线硬熔断】%s | %s -> 零大模型延迟，直接播报危机干预热线\n", route.Target, route.Reason)
+			return true, reply, nil, nil
+
 		case dispatcher.RoutePetAction:
 			act, _ := route.Slots["action"].(string)
 			cue, _ := route.Slots["cue"].(string)

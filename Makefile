@@ -29,6 +29,12 @@ test: ## 运行所有单元测试
 test-e2e: ## 运行端云协同端到端集成对接与打断贯通测试
 	go run ./cmd/e2e-test/main.go
 
+eval: ## 运行 AI 能力评估黄金评测集与 LLM-as-a-Judge 发版门禁 (Go 自动化执行)
+	go run ./cmd/avatar-eval/main.go
+
+eval-py: ## 运行 Python 黄金评测集与 LLM-as-a-Judge 跑分器
+	python3 evals/run_eval.py --mock-avatar
+
 ae-build: ## 编译 AI Audio Engine 全栈 (libae.dylib / libae.a / libaudio_agent.dylib)
 	@echo "==> 构建 ae/ AI Audio Engine..."
 	cmake -B ae/build -S ae && cmake --build ae/build

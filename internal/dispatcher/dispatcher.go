@@ -14,6 +14,7 @@ import (
 type RouteTarget string
 
 const (
+	RouteSafetyIntervene RouteTarget = "SAFETY_INTERVENE" // 危机生命安全红线前置硬熔断 (自残/自杀/援助热线)
 	RouteLocalMemory  RouteTarget = "LOCAL_MEMORY"
 	RouteLocalPersona RouteTarget = "LOCAL_PERSONA"
 	RoutePetAction    RouteTarget = "LOCAL_PET_ACTION"
@@ -46,6 +47,8 @@ type cppDispatchPayload struct {
 	CloudProbability float64 `json:"cloud_probability"`
 	PrimaryDomain    string  `json:"primary_domain"`
 	Reason           string  `json:"reason"`
+	Hotline          string  `json:"hotline"`
+	Reply            string  `json:"reply"`
 }
 
 // FastDispatcher delegates intent sniffing and TinyIntentClassifier complexity evaluation to the C++ core.
@@ -100,6 +103,17 @@ func (d *FastDispatcher) EvaluateWithContext(
 	}
 
 	switch payload.Domain {
+	case "SAFETY_INTERVENE":
+		res.Target = RouteSafetyIntervene
+		res.IntentName = "safety.intervention"
+		res.Reason = "意图层危机生命安全红线前置拦截（0 毫秒熔断）"
+		res.Slots = map[string]interface{}{
+			"hotline": payload.Hotline,
+			"reply":   payload.Reply,
+		}
+		res.Latency = time.Since(start)
+		return res
+
 	case "MEMORY_COMMAND":
 		res.Target = RouteLocalMemory
 		res.IntentName = "memory.command"

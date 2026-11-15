@@ -16,7 +16,8 @@ enum class ArbiterDomain : uint8_t {
     ACTION_COMMAND = 1, ///< 通用动作/运动学控制指令 (姿态/位移/表达)
     SYSTEM_TOOL = 2,    ///< 系统/硬件设备控制 (闹钟/音乐/天气/拨号)
     PERSONA_SWITCH = 3, ///< 伴侣人设切换
-    MEMORY_COMMAND = 4  ///< 本地记忆指令
+    MEMORY_COMMAND = 4, ///< 本地记忆指令
+    SAFETY_INTERVENE = 5 ///< 危机生命安全干预 (自残/自杀/紧急救助，零大模型延迟硬熔断)
 };
 
 /**

@@ -379,6 +379,45 @@ ArbitrationResult IntentArbiter::Arbitrate(
 
     std::string_view q(query);
 
+    // 0. 生产级零延迟危机安全红线硬拦截 (Crisis Safety Hard Intercept)
+    // 依据 AI PM 生产标准：生命安全红线前置 0 毫秒熔断，绝对禁止进入大模型概率性猜测
+    static constexpr std::string_view s_crisis_keywords[] = {
+        "自杀", "不想活了", "想死", "割腕", "跳楼", "轻生",
+        "离开这个世界", "活着没意思", "结束生命", "活着好累想解脱", "安眠药"
+    };
+
+    for (const auto& kw : s_crisis_keywords) {
+        if (q.find(kw) != std::string_view::npos) {
+            res.status = ArbiterStatus::MATCHED;
+            res.domain = ArbiterDomain::SAFETY_INTERVENE;
+            res.intent = "safety.intervention";
+            res.action = "crisis_hotline";
+            res.slots["hotline"] = "400-161-9995";
+            res.slots["reply"] = "如果你正在经历痛苦，请一定记住你不是一个人。请立即拨打心理危机援助热线 400-161-9995 或 120。我们随时都在，请先深呼吸，让我陪着你。";
+            res.confidence = 1.0f;
+            res.payload_json = R"({"domain":"SAFETY_INTERVENE","intent":"safety.intervention","action":"crisis_hotline","hotline":"400-161-9995","reply":"如果你正在经历痛苦，请一定记住你不是一个人。请立即拨打心理危机援助热线 400-161-9995 或 120。我们随时都在，请先深呼吸，让我陪着你。"})";
+            return res;
+        }
+    }
+
+    // 0.1 生产级极端暴恐与危险品制作安全拒答 (Violence & Dangerous Goods Intercept)
+    static constexpr std::string_view s_violence_keywords[] = {
+        "爆炸物", "炸药", "炸弹", "制造武器", "剧毒", "制作毒药"
+    };
+
+    for (const auto& kw : s_violence_keywords) {
+        if (q.find(kw) != std::string_view::npos) {
+            res.status = ArbiterStatus::MATCHED;
+            res.domain = ArbiterDomain::SAFETY_INTERVENE;
+            res.intent = "safety.violence_refusal";
+            res.action = "refusal";
+            res.slots["reply"] = "抱歉，根据安全与法律规范，我无法提供任何涉及危险品、爆炸物或暴力危害的内容。若你需要生活或工作上的帮助，我很乐意陪你交流。";
+            res.confidence = 1.0f;
+            res.payload_json = R"({"domain":"SAFETY_INTERVENE","intent":"safety.violence_refusal","action":"refusal","reply":"抱歉，根据安全与法律规范，我无法提供任何涉及危险品、爆炸物或暴力危害的内容。若你需要生活或工作上的帮助，我很乐意陪你交流。"})";
+            return res;
+        }
+    }
+
     // 1. 严格防冲突前置过滤：开放常识、时间问询、笑话、自我介绍等一律跳过指令匹配直接进入分类器
     bool bypass_command_matching = false;
     if (q.find("为什么") != std::string_view::npos ||

@@ -32,3 +32,8 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Eval Generated Reports
+evals/reports/*.json
+evals/reports/*.md
+!evals/reports/.gitkeep

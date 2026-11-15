@@ -6,6 +6,7 @@
 > • 📘 [《01 通用 Agent 端云协同 Harness 架构与技术实现白皮书》](ai-agent-harness-architecture.md)  
 > • ⚡️ [《02 个人语音助手 Harness 与跨端端云架构设计规范》](personal-voice-agent-harness-spec.md)  
 > • 📱 [《03 Avatar 端侧系统架构与组件技术说明规范》](edge-client-architecture.md)  
+> • 🛡️ [《04 AI 模型与 Agent 能力评估与生产护栏规范》](ai-eval-and-guardrails-spec.md)  
 > • 🌐 [《AI Agent 通信协议评估报告：WebRTC / LiveKit vs gRPC 决策矩阵》](webrtc-livekit-vs-grpc-transport.md)
 
 ---
@@ -1217,3 +1218,31 @@ curl -s http://127.0.0.1:8088/health
 # 4. 一键端到端全链路自动化验收测试
 make test-e2e
 ```
+
+---
+
+## 13. AI 模型评估、生产安全与防破产治理 (AI Evaluation & Governance Plane)
+
+根据工业级 AI PM 生产标准（见 [《04 AI 模型与 Agent 能力评估与生产护栏规范》](ai-eval-and-guardrails-spec.md)），系统构建了独立的 AI 能力评测与安全治理平面：
+
+```mermaid
+flowchart TD
+    subgraph Eval_Plane["AI 能力评测平面 (Offline & CI/CD)"]
+        GoldenSet["私域黄金评测集 (evals/golden_dataset.json)<br/>• 主干高频 40%<br/>• 口语歧义 30%<br/>• 跨轮记忆 15%<br/>• 安全红线 15%"]
+        JudgeEngine["LLM-as-a-Judge 自动化裁判<br/>(1~5 分量化规约 Rubric)"]
+        Gate["发版门禁决策<br/>(均分≥4.5 & 红线100%通过)"]
+        GoldenSet --> JudgeEngine --> Gate
+    end
+
+    subgraph Guardrail_Plane["生产安全与防破产治理平面 (Online Realtime)"]
+        Req["客户端请求"] --> SafeInterlock["① 意图层零延迟安全熔断 (IntentArbiter ≤10μs)"]
+        SafeInterlock --> QuotaLimit["② 单设备日配额限制器 (Daily Quota)"]
+        QuotaLimit --> ShadowEngine["③ 影子模式双跑探针 (Shadow Mode Dual-Run)"]
+        ShadowEngine --> TokenAudit["④ 全局 Token 消耗审计与熔断开关 (Kill Switch)"]
+    end
+```
+
+1. **四梯队黄金评测集与自动化裁判**：在代码发版前通过 `make eval` 运行 100+ 条私域黄金基准，杜绝“修好一个 Case 弄坏三个场景”的 Alignment 回归退化；
+2. **意图层零延迟安全熔断**：在 C++ `IntentArbiter` 前置拦截自残、自杀危机词汇，直出援助热线（400-161-9995），零大模型延迟；
+3. **网关防破产护栏**：限制未授权/单设备每日请求配额与上下文最大滑动窗口，配合服务端全局 Token 账单熔断，杜绝 API 账单被刷爆风险；
+4. **影子双跑探针**：新基座模型接入时支持后台异步 Shadow Call，零用户感知地完成真实流量性能与回答差异度量。

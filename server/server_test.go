@@ -339,3 +339,138 @@ func TestServer_InterruptCancelsActiveTurn(t *testing.T) {
 
 	<-chatDone
 }
+
+func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
+	tokenSvc := NewTokenService(TokenConfig{
+		SecretKey: "secretsecretsecret123456789012345",
+	})
+	srv := NewCloudServer(tokenSvc)
+	handler := srv.Routes()
+
+	// 1. 设置限额：每台设备每日最多 2 次请求
+	srv.SetQuotaConfig(QuotaConfig{
+		MaxDailyRequestsPerDevice: 2,
+		GlobalTokenBudgetLimit:    100,
+	})
+
+	chatBody, _ := json.Marshal(ChatRequest{
+		SessionID: "sess_quota_1",
+		TurnID:    "t1",
+		UserID:    "user_q",
+		DeviceID:  "device_lim_01",
+		Message:   "你好呀",
+		Stream:    false,
+	})
+
+	// 第一次请求 -> 成功
+	w1 := httptest.NewRecorder()
+	handler.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody)))
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first request, got %d", w1.Code)
+	}
+
+	// 第二次请求 -> 成功
+	chatBody2, _ := json.Marshal(ChatRequest{
+		SessionID: "sess_quota_1",
+		TurnID:    "t2",
+		UserID:    "user_q",
+		DeviceID:  "device_lim_01",
+		Message:   "还在吗",
+		Stream:    false,
+	})
+	w2 := httptest.NewRecorder()
+	handler.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody2)))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on second request, got %d", w2.Code)
+	}
+
+	// 第三次请求 -> 触发每日配额限流 (429)
+	chatBody3, _ := json.Marshal(ChatRequest{
+		SessionID: "sess_quota_1",
+		TurnID:    "t3",
+		UserID:    "user_q",
+		DeviceID:  "device_lim_01",
+		Message:   "第三次调用",
+		Stream:    false,
+	})
+	w3 := httptest.NewRecorder()
+	handler.ServeHTTP(w3, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody3)))
+	if w3.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 TooManyRequests on third request, got %d", w3.Code)
+	}
+
+	// 2. 测试全局 Token 消耗预算熔断 (Kill Switch)
+	srv.SetQuotaConfig(QuotaConfig{
+		MaxDailyRequestsPerDevice: 100,
+		GlobalTokenBudgetLimit:    10, // 设定极低预算
+	})
+	// 当前已消耗 tokens > 10
+	chatBodyBudget, _ := json.Marshal(ChatRequest{
+		SessionID: "sess_quota_2",
+		TurnID:    "t_budget",
+		UserID:    "user_other",
+		DeviceID:  "device_other",
+		Message:   "还有预算吗",
+		Stream:    false,
+	})
+	wBudget := httptest.NewRecorder()
+	handler.ServeHTTP(wBudget, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBodyBudget)))
+	if wBudget.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ServiceUnavailable when budget exceeded, got %d", wBudget.Code)
+	}
+}
+
+func TestServer_ShadowMode(t *testing.T) {
+	tokenSvc := NewTokenService(TokenConfig{
+		SecretKey: "secretsecretsecret123456789012345",
+	})
+	srv := NewCloudServer(tokenSvc)
+
+	// Mock 上游影子模型服务
+	shadowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"影子模型回复\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer shadowServer.Close()
+
+	shadowClient := llm.NewClient(shadowServer.URL, "test_key")
+	srv.SetShadowLLM(shadowClient, "candidate_shadow_v2")
+
+	handler := srv.Routes()
+
+	chatBody, _ := json.Marshal(ChatRequest{
+		SessionID: "sess_shadow",
+		TurnID:    "turn_shadow_test",
+		UserID:    "user_s",
+		DeviceID:  "device_s",
+		Message:   "测试影子模式双跑",
+		Stream:    false,
+	})
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody)))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", w.Code)
+	}
+
+	// 等待异步影子协程完成
+	time.Sleep(100 * time.Millisecond)
+
+	history := srv.GetShadowHistory()
+	if len(history) == 0 {
+		t.Fatal("expected at least 1 shadow comparison record")
+	}
+	if history[0].ShadowModel != "candidate_shadow_v2" {
+		t.Fatalf("expected shadow model 'candidate_shadow_v2', got %s", history[0].ShadowModel)
+	}
+	if history[0].ShadowLen == 0 {
+		t.Fatal("expected shadow reply length > 0")
+	}
+
+	// 验证审计接口
+	wAudit := httptest.NewRecorder()
+	handler.ServeHTTP(wAudit, httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit", nil))
+	if wAudit.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/v1/admin/audit, got %d", wAudit.Code)
+	}
+}

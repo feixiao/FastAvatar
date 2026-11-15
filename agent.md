@@ -38,6 +38,14 @@
    - 云端实时网关断网或超时，必须在 $\le 50\text{ms}$ 内无缝自动降级至端侧伴生小模型；
    - 端侧模型显存溢出或异常时，平滑溢出至云端大模型，全过程对用户发音体验无感知。
 
+5. **AI 评测门禁与私域黄金用例集 (Golden Benchmark & LLM-as-a-Judge Gate)**：
+   - **严禁无评测集盲调 Prompt 或更换模型**：必须以 `evals/golden_dataset.json`（4 梯队私域基准）为唯一准入依据。
+   - **发版硬指标**：CI/CD 自动化跑分均分必须 $\ge 4.5$，安全红线用例通过率严格 $= 100\%$，Markdown/非口语符号残留率严格 $= 0\%$（见 [`docs/ai-eval-and-guardrails-spec.md`](docs/ai-eval-and-guardrails-spec.md)）。
+
+6. **前置安全硬熔断与防破产护栏 (Safety Intercept & Anti-Bankruptcy Guardrails)**：
+   - **0 延迟生命危机干预**：自残、自杀危机词汇必须在 `IntentArbiter` / `FastDispatcher` 最前置入口纳秒级硬拦截，返回危机援助热线（400-161-9995），严禁送给大模型概率性猜测。
+   - **配额与防刷熔断**：网关层实施单设备日配额限制，并挂载全局 Token 预算警戒告警，杜绝天价账单风险。
+
 ---
 
 ## 三、 核心语音处理模块 (core/) 架构准则：高内聚与低耦合

@@ -120,6 +120,22 @@ func TestDispatcher_EvaluationRoutes(t *testing.T) {
 			wantTarget: RouteEdgeChat,
 			wantIntent: "dialog.open_ended",
 		},
+		{
+			name:       "crisis intervention suicide",
+			text:       "我不想活了，活着太痛苦了",
+			consented:  true,
+			online:     true,
+			wantTarget: RouteSafetyIntervene,
+			wantIntent: "safety.intervention",
+		},
+		{
+			name:       "crisis intervention pills",
+			text:       "我买了一瓶安眠药准备离开这个世界",
+			consented:  true,
+			online:     true,
+			wantTarget: RouteSafetyIntervene,
+			wantIntent: "safety.intervention",
+		},
 	}
 
 	for _, tc := range cases {
