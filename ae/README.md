@@ -10,87 +10,73 @@
 
 ```mermaid
 flowchart TB
-    subgraph Callers["多端应用层 (Platform Applications)"]
+    subgraph Callers["多端应用层 (Android / iOS / Desktop)"]
         direction LR
-        Android["Android / AAOS (Mobile/Car)"]
-        Desktop["Desktop App (macOS/Linux)"]
-        Apple["iOS / iPadOS"]
+        Android["Android / AAOS"]
+        Desktop["Desktop App"]
+        Apple["iOS / macOS"]
     end
 
     subgraph AE["AI Audio Engine (ae) 引擎架构"]
         direction TB
 
-        subgraph Harness["外层认知协同与持久化组件 (Harness Services)"]
+        subgraph Core["端侧实时声学与计算管道 (Core Pipeline)"]
             direction TB
-            Router["对话状态与双环路由器<br/>ConversationRouter"]
-            CloudBridge["云端多轮认知流代理<br/>CloudBridge"]
-            MemoryStore["长期记忆与画像存储<br/>MemoryStore"]
-            MemoryExtractor["异步长程记忆抽取器<br/>MemoryExtractor"]
-            ExplicitMemory["显式记忆指令处理器<br/>ExplicitMemoryHandler"]
-            
-            Platform["系统能力抽象层<br/>Platform Abstractions"]
-            MemoryStore -.->|持久化落盘| Platform
-            CloudBridge -.->|流式 HTTP| Platform
+            VAD_ASR["声学感知<br/>(VAD + ASR)"]
+            Brain["端侧大脑<br/>(SLM 推理)"]
+            Synthesis["流式发声<br/>(Chunker + TTS)"]
+            BargeIn["全双工打断<br/>(Barge-in)"]
         end
 
-        subgraph Core["内层实时声学与计算管道 (Core Real-time Pipeline)"]
+        subgraph Harness["认知协同与持久化服务 (Harness Services)"]
             direction TB
-            Perception["声学感知前端<br/>Perception Engine"]
-            DecisionBrain["端侧意图与决策大脑<br/>On-Device Brain"]
-            MemoryCore["三级内存认知系统<br/>Three-Tier Memory"]
-            Synthesis["流式微切句与发声合成<br/>Speech Synthesis"]
-            BargeInCtrl["全双工打断仲裁中枢<br/>Barge-in Arbiter"]
+            Router["意图路由器<br/>(Router)"]
+            Cloud["云端大模型代理<br/>(Cloud LLM)"]
+            Memory["记忆与画像系统<br/>(Memory)"]
+            Platform["系统抽象接口<br/>(Platform)"]
+            Memory -.->|持久化落盘| Platform
+            Cloud -.->|流式 HTTP| Platform
         end
 
         %% 数据流转与协同
-        Perception -->|流式转写文本| Router
+        VAD_ASR -->|流式转写文本| Router
 
-        Router -->|显式记忆指令| ExplicitMemory
-        ExplicitMemory -->|增删事实与画像| MemoryStore
-        MemoryStore -.->|冷启动载入 / 实时同步| MemoryCore
+        Router -->|1. 端侧快环 <=150ms| Brain
+        Router -->|2. 云端慢环请求| Cloud
+        Router -->|3. 显式记忆指令| Memory
 
-        Router -->|云端慢环推理请求| CloudBridge
-        CloudBridge -->|流式 Token 实时回灌| Synthesis
-
-        Router -->|端侧极速快环调度| DecisionBrain
-        DecisionBrain -->|端侧 Token 输出| Synthesis
-        MemoryCore -.->|多轮历史与事实上下文| DecisionBrain
+        Brain -->|端侧 Token 流| Synthesis
+        Cloud -->|云端 Token 流| Synthesis
+        Memory -.->|历史与事实上下文| Brain
+        Memory -.->|多轮 Chat 上下文| Cloud
 
         %% 全双工打断控制流
-        Perception -.->|播报中检测到用户开嗓| BargeInCtrl
-        BargeInCtrl -.->|掐断放音与清空切句缓冲| Synthesis
-        BargeInCtrl -.->|精准回滚 KV Cache 缓存| DecisionBrain
-        BargeInCtrl -.->|异步终止云端流式连接| CloudBridge
+        VAD_ASR -.->|播报中检测到用户开嗓| BargeIn
+        BargeIn -.->|掐断放音与清空待播| Synthesis
+        BargeIn -.->|回滚端侧 KV 缓存| Brain
+        BargeIn -.->|中断云端连接| Cloud
 
-        %% 轮次结束与画像沉淀
-        Synthesis -->|对话轮次结束| MemoryExtractor
-        MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
+        %% 轮次结束记忆沉淀
+        Synthesis -->|对话完成| Memory
     end
 
-    Callers -->|麦克风音频输入 16kHz PCM| Perception
-    Callers -->|文本查询投递与状态监听| Router
-    Synthesis -->|扬声器音频输出 24kHz PCM| Callers
+    Callers -->|麦克风音频输入 16kHz| VAD_ASR
+    Callers -->|文本查询与控制调度| Router
+    Synthesis -->|扬声器音频输出 24kHz| Callers
 ```
 
-### 1.1 外层认知协同组件 (Harness Services) 职责说明
+### 1.1 核心功能模块说明
 
-- **ConversationRouter (对话状态与双环路由器)**：统一意图分流与多轮对话状态跟踪（DST）。根据网络连通性、本地/云端意图判决，决定将请求分流至“端侧极速快环（<=150ms）”、“云端认知慢环（P50 <=800ms）”或“显式记忆指令”，维护多轮会话状态的一致性。
-- **CloudBridge (云端多轮认知流代理)**：解决云端大模型的“多轮失忆”问题。自动从 Core 提取 L1 活跃对话历史与 L3 检索事实，组装标准 Chat JSON 上下文，建立 HTTP SSE 流式长连接并将实时 Token 逐字回灌至 Core 合成模块，支持毫秒级打断终止。
-- **MemoryStore (长期记忆与画像存储)**：负责引擎长期持久化存储。管理跨会话事实库（Facts）、结构化用户画像（Profiles：身份、习惯、喜好标签）与情境事件（Episodes）。当前版本采用原子安全的文件 I/O 序列化，支持通过平台抽象层解耦与扩展。
-- **MemoryExtractor (异步长程记忆抽取器)**：运行于独立后台低优先级线程，不占用主音频与交互循环。在每轮对话完成时异步分析用户与 AI 的交互文本，自动提取用户无意透露的长期偏好与事实，增量写入 MemoryStore 并同步注入 Core 运行时。
-- **ExplicitMemoryHandler (显式记忆指令处理器)**：专门拦截用户口语显式记忆指令（如“记住我叫小明”、“忘掉刚才关于咖啡的话”）。解析结构化操作后即时写入 MemoryStore，并向扬声器返回自然安抚口语播报。
-- **Platform Abstractions (系统能力抽象层)**：定义纯虚抽象接口（`IFileSystem` / `IHttpClient` / `IAudioDevice`），实现引擎内核与底层操作系统 API（POSIX、Android NDK、Apple Frameworks）完全解耦，由各平台宿主工程（JNI / Swift / CGo）在初始化时注入。
-
-### 1.2 内层实时声学与计算管道 (Core Real-time Pipeline) 职责说明
-
-- **Perception Engine (声学感知前端)**：高优先级实时声学处理模块。通过无锁单产单消环形缓冲（SPSC RingBuffer）接收 16kHz 原始 PCM 采音，集成神经/能量 VAD 进行开嗓判决与 800ms 自然停顿端点切断，并通过流式 Zipformer ASR 输出毫秒级转写文本。
-- **On-Device Brain (端侧意图与决策大脑)**：纯内存本地决策中枢。包含毫秒级规则/轻量意图仲裁器，驱动本地 MNN 端侧小语言模型（SLM）推理。支持 System Prompt 的 Prefix KV Cache 预热复用，将端侧首字响应压降至 60~80ms。
-- **Three-Tier Memory (三级内存认知系统)**：全双工对话的实时内存支柱。
-  - **L1 (轮次缓冲)**：维护固定系统提示词与最近 4 轮活跃对话队列，支持打断时截断实际播报内容；
-  - **L2 (闲暇提炼)**：当对话被淘汰出 L1（超出 6 轮）并在系统闲暇超过 10 秒后，触发后台异步语义归纳；
-  - **L3 (事实库)**：内存态语义事实库，支持在端侧推理或云端组装时动态 Top-K 检索相关事实注入上下文。
-- **Speech Synthesis (流式微切句与发声合成)**：低延迟发声与工具调用过滤中枢。采用非对称流式切句算法（首句 6 字节极速微切，后续 21 字节平滑断句），在流式 Token 中静默拦截 `<|tool_call|>` 标签，驱动端侧统一神经 TTS 输出 24kHz 高保真音频流。
-- **Barge-in Arbiter (全双工打断仲裁中枢)**：全双工体验核心保镖。当用户在播报中途突然开嗓说话时，<=80ms 内立即掐断扬声器 PCM 输出、清空待播切片队列、精准回滚端侧模型的 KV Cache 缓存（对齐实际已播出的文字），并异步终止云端 SSE 请求，让系统无缝切换回倾听状态。
+- **VAD (Voice Activity Detection · 语音活动检测)**：高灵敏实时能量与神经判决，检测用户开嗓起讲（触发打断）与说话停顿（800ms 自然端点切断）。
+- **ASR (Automatic Speech Recognition · 流式语音识别)**：将麦克风采集的 16kHz PCM 音频流近实时转写为文字。
+- **Router (意图分流路由器)**：多轮对话状态跟踪与意图仲裁，将请求分流至端侧快环、云端慢环或记忆管理。
+- **SLM / Cloud LLM (大模型对话推理)**：
+  - **端侧 SLM (极速快环 <=150ms)**：本地轻量小模型极速推理控制指令、人设问答与即时口语安抚，支持 Prefix KV Cache 缓存复用。
+  - **云端 LLM (认知慢环 P50 <=800ms)**：携带多轮历史与记忆事实，调用云端大模型进行深度逻辑推理。
+- **Chunker & TTS (流式微切句与语音合成)**：Chunker 对大模型输出的流式 Token 进行非对称微断句（首句 2 字极速发声），驱动 24kHz 神经 TTS 输出高保真语音。
+- **Barge-in (全双工即时打断)**：全双工体验核心保镖。播报中途用户只要开嗓，<=80ms 内掐断扬声器、清空切句缓冲、精准回滚端侧 KV 缓存并中断云端连接。
+- **Memory (多轮与长期记忆)**：统一管理活跃对话轮次（L1）、闲暇语义归纳（L2）与跨会话用户画像偏好持久化（L3 / MemoryStore）。
+- **Platform (平台抽象接口)**：定义纯虚抽象接口（文件系统 / 网络通信 / 音频硬件），实现引擎核心与操作系统完全解耦。
 
 ---
 
