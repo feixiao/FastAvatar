@@ -61,11 +61,11 @@ func NewApp() *App {
 			}
 		}
 
-		_, isThinking, _ := llm.AnalyzeModelAttributes(cfg.LLM.Edge.Model)
-		// 如果当前配置的模型未加载、或者是超大深度思考模型、或者为空，则自动校准。已加载且非思考模型直接保留。
-		if !modelIsLoaded || isThinking || cfg.LLM.Edge.Model == "" {
+		edgeSize, isThinking, _ := llm.AnalyzeModelAttributes(cfg.LLM.Edge.Model)
+		// 如果当前配置的模型未加载、或者是超大深度思考模型、或者是超过3B的大模型、或者为空，则自动校准。
+		if !modelIsLoaded || isThinking || edgeSize > llm.MaxEdgeModelParamSize || cfg.LLM.Edge.Model == "" {
 			if eM, cM, ok := llm.DetectDualModels(ctxProbe, cfg.LLM.Edge.BaseURL, ""); ok && eM != "" {
-				fmt.Printf("[模型校准] 检测到当前端侧小模型配置 (%s) 需要校正，自动适配当前可用模型: %s (云端/深度模型: %s)\n", cfg.LLM.Edge.Model, eM, cM)
+				fmt.Printf("[模型校准] 检测到当前端侧小模型配置 (%s, 估算: %.1fB) 需要校正，自动适配端侧小模型: %s (云端/深度模型: %s)\n", cfg.LLM.Edge.Model, edgeSize, eM, cM)
 				cfg.LLM.Edge.Model = eM
 				if cM != "" && (cfg.LLM.Model == "" || cfg.LLM.Model == cfg.LLM.Edge.Model) {
 					cfg.LLM.Model = cM
@@ -79,7 +79,12 @@ func NewApp() *App {
 		cfg.LLM.Edge.BaseURL = detectedURL
 		if detectedModel != "" {
 			cfg.LLM.Model = detectedModel
-			cfg.LLM.Edge.Model = detectedModel
+			detSize, isTh, _ := llm.AnalyzeModelAttributes(detectedModel)
+			if !isTh && detSize <= llm.MaxEdgeModelParamSize {
+				cfg.LLM.Edge.Model = detectedModel
+			} else {
+				cfg.LLM.Edge.Model = "qwen2.5-0.5b-instruct"
+			}
 		}
 		_ = config.SaveConfig(cfg)
 	}

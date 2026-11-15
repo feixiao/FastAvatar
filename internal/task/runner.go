@@ -438,14 +438,18 @@ func (r *Runner) Run(ctx context.Context, task orchestrator.Task, emit func(orch
 						break
 					}
 				}
-				if !isLoaded {
+				activeSize, _, _ := llm.AnalyzeModelAttributes(activeModel)
+				if !isLoaded || activeSize > llm.MaxEdgeModelParamSize {
 					bestEdge := llm.SelectBestEdgeModel(loaded)
 					if bestEdge != "" {
-						fmt.Printf("[模型热更] 动态检测到端侧模型切换: %s -> %s (无需重启生效)\n", activeModel, bestEdge)
-						activeModel = bestEdge
-						r.mu.Lock()
-						r.edgeCfg.Model = bestEdge
-						r.mu.Unlock()
+						bestSize, _, _ := llm.AnalyzeModelAttributes(bestEdge)
+						if bestSize <= llm.MaxEdgeModelParamSize && bestEdge != activeModel {
+							fmt.Printf("[模型热更] 动态检测到端侧模型切换: %s -> %s (无需重启生效)\n", activeModel, bestEdge)
+							activeModel = bestEdge
+							r.mu.Lock()
+							r.edgeCfg.Model = bestEdge
+							r.mu.Unlock()
+						}
 					}
 				}
 			}

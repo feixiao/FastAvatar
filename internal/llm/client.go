@@ -74,7 +74,9 @@ func ProbeEndpoint(ctx context.Context, baseURL, apiKey string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-var paramSizeRegex = regexp.MustCompile(`(?i)(?:^|[^0-9.])([0-9]+(?:\.[0-9]+)?)\s*b(?:[^a-z0-9]|$)`)
+const MaxEdgeModelParamSize = 3.0
+
+var paramSizeRegex = regexp.MustCompile(`(?i)(?:^|[^0-9.])([0-9]+(?:[._][0-9]+)?)\s*b(?:[^a-z0-9]|$)`)
 
 // AnalyzeModelAttributes 解析模型名称，分析其估算参数量（以B为单位）、是否思考模型及是否Embedding模型
 func AnalyzeModelAttributes(name string) (approxSize float64, isThinking bool, isEmbedding bool) {
@@ -88,7 +90,8 @@ func AnalyzeModelAttributes(name string) (approxSize float64, isThinking bool, i
 
 	matches := paramSizeRegex.FindStringSubmatch(lower)
 	if len(matches) >= 2 {
-		if val, err := strconv.ParseFloat(matches[1], 64); err == nil && val > 0 {
+		numStr := strings.ReplaceAll(matches[1], "_", ".")
+		if val, err := strconv.ParseFloat(numStr, 64); err == nil && val > 0 {
 			return val, isThinking, false
 		}
 	}
@@ -106,7 +109,7 @@ func AnalyzeModelAttributes(name string) (approxSize float64, isThinking bool, i
 	return approxSize, isThinking, false
 }
 
-// SelectBestEdgeModel 挑选最适合端侧实时极速对话的小模型 (严禁思考模型，优先参数量小、Instruct/Chat对齐的小模型)
+// SelectBestEdgeModel 挑选最适合端侧实时极速对话的小模型 (严禁思考模型，严禁Embedding，优先 <= 3B、Instruct/Chat对齐的小模型)
 func SelectBestEdgeModel(models []string) string {
 	if len(models) == 0 {
 		return ""
@@ -114,14 +117,25 @@ func SelectBestEdgeModel(models []string) string {
 	var nonThinking []string
 	for _, m := range models {
 		_, isThinking, isEmbed := AnalyzeModelAttributes(m)
-		if isEmbed {
+		if isEmbed || isThinking {
 			continue
 		}
-		if !isThinking {
-			nonThinking = append(nonThinking, m)
+		nonThinking = append(nonThinking, m)
+	}
+
+	// 优先在 <= 3B (MaxEdgeModelParamSize) 的端侧小模型中筛选
+	var under3b []string
+	for _, m := range nonThinking {
+		size, _, _ := AnalyzeModelAttributes(m)
+		if size <= MaxEdgeModelParamSize {
+			under3b = append(under3b, m)
 		}
 	}
-	pool := nonThinking
+
+	pool := under3b
+	if len(pool) == 0 {
+		pool = nonThinking
+	}
 	if len(pool) == 0 {
 		for _, m := range models {
 			_, _, isEmbed := AnalyzeModelAttributes(m)
@@ -259,17 +273,35 @@ func FetchLoadedModels(ctx context.Context, baseURL, apiKey string) ([]string, e
 	return FetchAllModels(ctx, baseURL, apiKey)
 }
 
-// FetchFirstModel 获取可用模型列表中的首选轻量模型名称
+// FetchFirstModel 获取可用模型列表中的首选轻量模型名称 (<= 3B 优先)
 func FetchFirstModel(ctx context.Context, baseURL, apiKey string) (string, error) {
-	models, err := FetchLoadedModels(ctx, baseURL, apiKey)
-	if err != nil || len(models) == 0 {
-		return "", err
+	loaded, _ := FetchLoadedModels(ctx, baseURL, apiKey)
+	if len(loaded) > 0 {
+		best := SelectBestEdgeModel(loaded)
+		size, _, _ := AnalyzeModelAttributes(best)
+		if best != "" && size <= MaxEdgeModelParamSize {
+			return best, nil
+		}
 	}
-	best := SelectBestEdgeModel(models)
-	if best != "" {
-		return best, nil
+
+	allModels, err := FetchAllModels(ctx, baseURL, apiKey)
+	if err == nil && len(allModels) > 0 {
+		best := SelectBestEdgeModel(allModels)
+		if best != "" {
+			return best, nil
+		}
+		return allModels[0], nil
 	}
-	return models[0], nil
+
+	if len(loaded) > 0 {
+		best := SelectBestEdgeModel(loaded)
+		if best != "" {
+			return best, nil
+		}
+		return loaded[0], nil
+	}
+
+	return "", err
 }
 // FetchAllModels 获取可用模型列表中的所有非 embedding 模型
 func FetchAllModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
@@ -309,18 +341,67 @@ func FetchAllModels(ctx context.Context, baseURL, apiKey string) ([]string, erro
 	return models, nil
 }
 
-// DetectDualModels 从指定端点智能分析分离端侧小模型与云端大模型
+// DetectDualModels 从指定端点智能分析分离端侧小模型与云端大模型 (端侧严禁超过 3B，云端大模型深度认知优先)
 func DetectDualModels(ctx context.Context, baseURL, apiKey string) (edgeModel string, cloudModel string, ok bool) {
-	models, err := FetchLoadedModels(ctx, baseURL, apiKey)
-	if err != nil || len(models) == 0 {
+	loadedModels, _ := FetchLoadedModels(ctx, baseURL, apiKey)
+	allModels, _ := FetchAllModels(ctx, baseURL, apiKey)
+
+	if len(loadedModels) == 0 && len(allModels) == 0 {
 		return "", "", false
 	}
-	if len(models) == 1 {
-		return models[0], models[0], true
+
+	// 1. 甄选端侧小模型 (Edge SLM)：严格限制 <= 3B
+	// 优先从已加载模型中寻找符合 <= 3B 的非思考小模型
+	var loadedUnder3B []string
+	for _, m := range loadedModels {
+		size, isThinking, isEmbed := AnalyzeModelAttributes(m)
+		if !isEmbed && !isThinking && size <= MaxEdgeModelParamSize {
+			loadedUnder3B = append(loadedUnder3B, m)
+		}
 	}
-	edge := SelectBestEdgeModel(models)
-	cloud := SelectBestCloudModel(models, edge)
-	return edge, cloud, true
+
+	if len(loadedUnder3B) > 0 {
+		edgeModel = SelectBestEdgeModel(loadedUnder3B)
+	} else if len(allModels) > 0 {
+		// 已加载模型中无 <= 3B 小模型，从全部可用模型中选择 <= 3B 小模型
+		var allUnder3B []string
+		for _, m := range allModels {
+			size, isThinking, isEmbed := AnalyzeModelAttributes(m)
+			if !isEmbed && !isThinking && size <= MaxEdgeModelParamSize {
+				allUnder3B = append(allUnder3B, m)
+			}
+		}
+		if len(allUnder3B) > 0 {
+			edgeModel = SelectBestEdgeModel(allUnder3B)
+		}
+	}
+
+	// 若服务端没有任何 <= 3B 的模型安装，兜底回退
+	if edgeModel == "" {
+		if len(loadedModels) > 0 {
+			edgeModel = SelectBestEdgeModel(loadedModels)
+		} else if len(allModels) > 0 {
+			edgeModel = SelectBestEdgeModel(allModels)
+		}
+	}
+
+	// 2. 甄选云端/慢环大模型 (Cloud LLM)：优先选择参数量大、认知深度高的模型
+	candidates := loadedModels
+	if len(candidates) == 0 {
+		candidates = allModels
+	}
+	cloudModel = SelectBestCloudModel(candidates, edgeModel)
+	if (cloudModel == "" || cloudModel == edgeModel) && len(allModels) > 0 {
+		altCloud := SelectBestCloudModel(allModels, edgeModel)
+		if altCloud != "" {
+			cloudModel = altCloud
+		}
+	}
+	if cloudModel == "" {
+		cloudModel = edgeModel
+	}
+
+	return edgeModel, cloudModel, edgeModel != ""
 }
 
 // AutoDetectDualEndpoints 自动探测并配置端云双模型 (LM Studio 双模型加载或 LM Studio+Ollama)
@@ -332,28 +413,28 @@ func AutoDetectDualEndpoints(ctx context.Context) (edgeURL, edgeModel, cloudURL,
 	ollamaOk := ProbeEndpoint(ctx, ollamaURL, "")
 
 	if lmOk {
-		models, _ := FetchLoadedModels(ctx, lmStudioURL, "")
-		if len(models) >= 2 {
-			eM, cM, _ := DetectDualModels(ctx, lmStudioURL, "")
-			return lmStudioURL, eM, lmStudioURL, cM, true
-		}
-		if len(models) == 1 {
-			if ollamaOk {
+		eM, cM, ok := DetectDualModels(ctx, lmStudioURL, "")
+		if ok && eM != "" {
+			if ollamaOk && (cM == "" || cM == eM) {
 				olModel, _ := FetchFirstModel(ctx, ollamaURL, "")
-				return ollamaURL, olModel, lmStudioURL, models[0], true
+				if olModel != "" {
+					return lmStudioURL, eM, ollamaURL, olModel, true
+				}
 			}
-			return lmStudioURL, models[0], lmStudioURL, models[0], true
+			if cM == "" {
+				cM = eM
+			}
+			return lmStudioURL, eM, lmStudioURL, cM, true
 		}
 	}
 
 	if ollamaOk {
-		models, _ := FetchLoadedModels(ctx, ollamaURL, "")
-		if len(models) >= 2 {
-			eM, cM, _ := DetectDualModels(ctx, ollamaURL, "")
+		eM, cM, ok := DetectDualModels(ctx, ollamaURL, "")
+		if ok && eM != "" {
+			if cM == "" {
+				cM = eM
+			}
 			return ollamaURL, eM, ollamaURL, cM, true
-		}
-		if len(models) == 1 {
-			return ollamaURL, models[0], ollamaURL, models[0], true
 		}
 	}
 

@@ -156,3 +156,40 @@ func TestDetectDualModels_AvoidThinkingModelForEdge(t *testing.T) {
 		t.Errorf("expected cloud model 'qwen3-vl-32b-thinking-mlx', got '%s'", cloud)
 	}
 }
+
+func TestDetectDualModels_LoadedIs27B_AvailableHas1_5B(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v0/models" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"qwen3.8-27b-splash","state":"loaded"},
+				{"id":"qwen2.5-1.5b-instruct","state":"not-loaded"}
+			]}`))
+			return
+		}
+		if r.URL.Path == "/models" || r.URL.Path == "/v1/models" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"qwen3.8-27b-splash"},
+				{"id":"qwen2.5-1.5b-instruct"}
+			]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	edge, cloud, ok := DetectDualModels(ctx, ts.URL, "")
+	if !ok {
+		t.Fatalf("expected DetectDualModels to succeed")
+	}
+	if edge != "qwen2.5-1.5b-instruct" {
+		t.Errorf("expected edge model 'qwen2.5-1.5b-instruct' (<=3B), got '%s'", edge)
+	}
+	if cloud != "qwen3.8-27b-splash" {
+		t.Errorf("expected cloud model 'qwen3.8-27b-splash', got '%s'", cloud)
+	}
+}
