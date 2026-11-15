@@ -17,8 +17,8 @@ flowchart TB
         Apple["macOS / iOS (Swift)"]
     end
 
-    subgraph UnifiedAPI["统一 C API 接口层 (ae/include/ae.h)"]
-        AE_API["ae_engine_t (统一引擎句柄)<br/>- 生命周期: ae_create / ae_start / ae_stop / ae_destroy<br/>- 声学推拉: ae_push_mic_pcm (16kHz) / ae_pull_speaker_pcm (24kHz)<br/>- 交互调度: ae_submit_query / ae_trigger_barge_in<br/>- 记忆持久: ae_save_memory / ae_get_all_facts_json<br/>- 兼容别名: 兼容旧 audio_agent_* 与 harness_* 符号"]
+    subgraph UnifiedAPI["统一 C API 接口层 (ae.h / libae)"]
+        AE_API["ae_engine_t (统一引擎句柄)<br/>- 引擎生命周期管理 (初始化 / 启动 / 停止 / 销毁)<br/>- 声学数据推拉 (16kHz 采音输入 / 24kHz 放音输出)<br/>- 对话交互调度与全双工毫秒级打断 (Barge-in)<br/>- 长期记忆持久化与用户画像同步<br/>- 跨语言运行时无缝接入 (CGo / JNI / Swift)"]
     end
 
     subgraph AE["AI Audio Engine (ae 引擎内核)"]
@@ -38,7 +38,7 @@ flowchart TB
         end
 
         subgraph Core["内层实时声学与计算管道 (Core Real-time Pipeline)"]
-            AudioAgentPipeline["AudioAgentPipeline (全双工实时计算中枢)<br/>- 状态机驱动: IDLE / LISTENING / THINKING / SPEAKING<br/>- 声学前端: VAD 能量判决 (800ms 端点切断) + 流式 ASR 转写<br/>- 端侧大脑: 极速意图仲裁 + MNN 端侧 SLM 推理 (Prefix KV 复用)<br/>- 发声合成: 非对称流式微切句 (6B/21B) + 统一 Edge TTS (24kHz)<br/>- 全双工打断: 毫秒级掐断放音 (<=80ms) + KV 缓存截断回滚<br/>- 三级记忆: L1 活跃轮次 + L2 闲暇语义归纳 + L3 事实检索"]
+            AudioAgentPipeline["AudioAgentPipeline (全双工实时计算中枢)<br/>- 全双工状态机驱动 (空闲 / 倾听 / 思考 / 播报)<br/>- 声学前端感知 (VAD 能量开嗓判决 + 流式 ASR 转写)<br/>- 端侧极速大脑 (本地意图仲裁 + 端侧 SLM 推理 + 前缀 KV 复用)<br/>- 流式发声合成 (非对称微切句 6B/21B + 统一神经 TTS 合成)<br/>- 全双工即时打断 (毫秒级放音掐断 <=80ms + KV 缓存回滚)<br/>- 三级认知记忆 (活跃对话轮次 + 闲暇语义归纳 + 事实检索)"]
         end
     end
 
@@ -56,7 +56,7 @@ flowchart TB
 
     Router -->|端侧极速快环| AudioAgentPipeline
 
-    AudioAgentPipeline -->|轮次完成 OnTurnCompleted| MemoryExtractor
+    AudioAgentPipeline -->|对话轮次结束| MemoryExtractor
     MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
 ```
 
@@ -96,8 +96,8 @@ sequenceDiagram
     User->>HW: 突然开口打断说话 (例如：等等，换一首歌)
     HW->>Core: 麦克风拾取到用户开嗓信号
     Core->>HW: 1. 立即掐断扬声器 PCM 输出并清空底层硬件缓冲 (<=80ms)
-    Core->>Core: 2. Reset 清空流式切片队列，终止当前发音
-    Core->>HarnessServ: 3. 中断云端 SSE 连接 / 调用 RollbackTokens 回滚 MNN 端侧 KV Cache
+    Core->>Core: 2. 清空流式切片缓冲队列，终止当前发音
+    Core->>HarnessServ: 3. 中断云端 SSE 连接 / 触发端侧 MNN 回滚 KV 缓存
     Core->>Core: 4. 截断保留实际已播出的文字内容，记录至 L1 历史对话
     Core->>Core: 5. 状态机瞬间切回 LISTENING，无缝进入新一轮用户语音识别
 ```
@@ -145,7 +145,7 @@ flowchart LR
 
     %% 打断与控制
     Perception -. "开嗓打断信号 (<=80ms)" .-> AudioIO
-    Perception -. "RollbackTokens 回滚 KV 缓存" .-> MnnLlm
+    Perception -. "打断即时回滚 KV 缓存" .-> MnnLlm
 ```
 
 ### 3.1 动态流式断句器 ([ae/include/StreamingSentenceChunker.hpp](include/StreamingSentenceChunker.hpp))
