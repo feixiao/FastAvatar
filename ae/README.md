@@ -22,24 +22,24 @@ flowchart TB
 
         subgraph Harness["外层认知协同与持久化组件 (Harness Services)"]
             direction TB
-            Router["对话状态与双环路由器<br/>(ConversationRouter)"]
-            CloudBridge["云端多轮认知流代理<br/>(CloudBridge)"]
-            MemoryStore["长期记忆与画像存储<br/>(MemoryStore)"]
-            MemoryExtractor["异步长程记忆抽取器<br/>(MemoryExtractor)"]
-            ExplicitMemory["显式记忆指令处理器<br/>(ExplicitMemoryHandler)"]
+            Router["对话状态与双环路由器<br/>ConversationRouter"]
+            CloudBridge["云端多轮认知流代理<br/>CloudBridge"]
+            MemoryStore["长期记忆与画像存储<br/>MemoryStore"]
+            MemoryExtractor["异步长程记忆抽取器<br/>MemoryExtractor"]
+            ExplicitMemory["显式记忆指令处理器<br/>ExplicitMemoryHandler"]
             
-            Platform["系统能力抽象 (Platform Abstractions)<br/>文件系统 (IFileSystem) / 网络通信 (IHttpClient) / 音频设备 (IAudioDevice)"]
+            Platform["系统能力抽象层<br/>Platform Abstractions"]
             MemoryStore -.->|持久化落盘| Platform
             CloudBridge -.->|流式 HTTP| Platform
         end
 
         subgraph Core["内层实时声学与计算管道 (Core Real-time Pipeline)"]
             direction TB
-            Perception["声学感知前端 (Perception Engine)<br/>- 麦克风采音无锁环形缓冲 (LockFree RingBuffer)<br/>- VAD 能量开嗓判决与 800ms 端点切断<br/>- 流式 ASR 实时语音识别转写"]
-            DecisionBrain["端侧意图与决策大脑 (On-Device Brain)<br/>- 零幻觉结构化意图仲裁 (Intent Arbiter)<br/>- 端侧轻量小模型推理 (MNN-LLM)<br/>- 系统提示词前缀缓存复用 (Prefix KV Reuse)"]
-            MemoryCore["三级内存认知系统 (Three-Tier Memory)<br/>- L1: 活跃对话轮次环形工作缓冲<br/>- L2: 淘汰对话闲暇语义归纳汇总<br/>- L3: 偏好事实库存储与语义检索"]
-            Synthesis["流式微切句与发声合成 (Speech Synthesis)<br/>- 非对称微断句 (首句 6 字节极速响应)<br/>- 静默拦截提取工具调用标签<br/>- 端侧统一神经语音合成输出 (24kHz)"]
-            BargeInCtrl["全双工打断仲裁中枢 (Barge-in Arbiter)<br/>- 毫秒级扬声器掐断放音 (<=80ms)<br/>- 端侧模型 KV 缓存精准截断回滚<br/>- TTFT 看门狗与 N-gram 幻觉熔断"]
+            Perception["声学感知前端<br/>Perception Engine"]
+            DecisionBrain["端侧意图与决策大脑<br/>On-Device Brain"]
+            MemoryCore["三级内存认知系统<br/>Three-Tier Memory"]
+            Synthesis["流式微切句与发声合成<br/>Speech Synthesis"]
+            BargeInCtrl["全双工打断仲裁中枢<br/>Barge-in Arbiter"]
         end
 
         %% 数据流转与协同
@@ -71,6 +71,26 @@ flowchart TB
     Callers -->|文本查询投递与状态监听| Router
     Synthesis -->|扬声器音频输出 24kHz PCM| Callers
 ```
+
+### 1.1 外层认知协同组件 (Harness Services) 职责说明
+
+- **ConversationRouter (对话状态与双环路由器)**：统一意图分流与多轮对话状态跟踪（DST）。根据网络连通性、本地/云端意图判决，决定将请求分流至“端侧极速快环（<=150ms）”、“云端认知慢环（P50 <=800ms）”或“显式记忆指令”，维护多轮会话状态的一致性。
+- **CloudBridge (云端多轮认知流代理)**：解决云端大模型的“多轮失忆”问题。自动从 Core 提取 L1 活跃对话历史与 L3 检索事实，组装标准 Chat JSON 上下文，建立 HTTP SSE 流式长连接并将实时 Token 逐字回灌至 Core 合成模块，支持毫秒级打断终止。
+- **MemoryStore (长期记忆与画像存储)**：负责引擎长期持久化存储。管理跨会话事实库（Facts）、结构化用户画像（Profiles：身份、习惯、喜好标签）与情境事件（Episodes）。当前版本采用原子安全的文件 I/O 序列化，支持通过平台抽象层解耦与扩展。
+- **MemoryExtractor (异步长程记忆抽取器)**：运行于独立后台低优先级线程，不占用主音频与交互循环。在每轮对话完成时异步分析用户与 AI 的交互文本，自动提取用户无意透露的长期偏好与事实，增量写入 MemoryStore 并同步注入 Core 运行时。
+- **ExplicitMemoryHandler (显式记忆指令处理器)**：专门拦截用户口语显式记忆指令（如“记住我叫小明”、“忘掉刚才关于咖啡的话”）。解析结构化操作后即时写入 MemoryStore，并向扬声器返回自然安抚口语播报。
+- **Platform Abstractions (系统能力抽象层)**：定义纯虚抽象接口（`IFileSystem` / `IHttpClient` / `IAudioDevice`），实现引擎内核与底层操作系统 API（POSIX、Android NDK、Apple Frameworks）完全解耦，由各平台宿主工程（JNI / Swift / CGo）在初始化时注入。
+
+### 1.2 内层实时声学与计算管道 (Core Real-time Pipeline) 职责说明
+
+- **Perception Engine (声学感知前端)**：高优先级实时声学处理模块。通过无锁单产单消环形缓冲（SPSC RingBuffer）接收 16kHz 原始 PCM 采音，集成神经/能量 VAD 进行开嗓判决与 800ms 自然停顿端点切断，并通过流式 Zipformer ASR 输出毫秒级转写文本。
+- **On-Device Brain (端侧意图与决策大脑)**：纯内存本地决策中枢。包含毫秒级规则/轻量意图仲裁器，驱动本地 MNN 端侧小语言模型（SLM）推理。支持 System Prompt 的 Prefix KV Cache 预热复用，将端侧首字响应压降至 60~80ms。
+- **Three-Tier Memory (三级内存认知系统)**：全双工对话的实时内存支柱。
+  - **L1 (轮次缓冲)**：维护固定系统提示词与最近 4 轮活跃对话队列，支持打断时截断实际播报内容；
+  - **L2 (闲暇提炼)**：当对话被淘汰出 L1（超出 6 轮）并在系统闲暇超过 10 秒后，触发后台异步语义归纳；
+  - **L3 (事实库)**：内存态语义事实库，支持在端侧推理或云端组装时动态 Top-K 检索相关事实注入上下文。
+- **Speech Synthesis (流式微切句与发声合成)**：低延迟发声与工具调用过滤中枢。采用非对称流式切句算法（首句 6 字节极速微切，后续 21 字节平滑断句），在流式 Token 中静默拦截 `<|tool_call|>` 标签，驱动端侧统一神经 TTS 输出 24kHz 高保真音频流。
+- **Barge-in Arbiter (全双工打断仲裁中枢)**：全双工体验核心保镖。当用户在播报中途突然开嗓说话时，<=80ms 内立即掐断扬声器 PCM 输出、清空待播切片队列、精准回滚端侧模型的 KV Cache 缓存（对齐实际已播出的文字），并异步终止云端 SSE 请求，让系统无缝切换回倾听状态。
 
 ---
 
