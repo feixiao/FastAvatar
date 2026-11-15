@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"avatar/internal/llm"
+	"avatar/pkg/skillhub"
 )
 
 // ServerEvent represents structured operational telemetry strictly without user content.
@@ -81,6 +82,7 @@ type CloudServer struct {
 	shadowClient      *llm.Client
 	shadowModel       string
 	shadowHistory     []ShadowComparison
+	skillHub          *skillhub.Server
 }
 
 // NewCloudServer creates a new cloud realtime server.
@@ -142,6 +144,13 @@ func (s *CloudServer) GetLLMModel() string {
 	return s.llmModel
 }
 
+// SetSkillHub mounts a Skill Registry instance directly into the cloud gateway.
+func (s *CloudServer) SetSkillHub(hub *skillhub.Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.skillHub = hub
+}
+
 // Routes sets up standard HTTP endpoints.
 func (s *CloudServer) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -151,6 +160,14 @@ func (s *CloudServer) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/session/interrupt", s.handleInterrupt)
 	mux.HandleFunc("/api/v1/session/close", s.handleClose)
 	mux.HandleFunc("/api/v1/admin/audit", s.handleAudit)
+
+	s.mu.RLock()
+	hub := s.skillHub
+	s.mu.RUnlock()
+	if hub != nil {
+		hub.RegisterRoutes(mux)
+	}
+
 	return mux
 }
 

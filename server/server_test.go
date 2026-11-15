@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"avatar/internal/llm"
+	"avatar/pkg/skillhub"
 )
 
 func TestServer_AuthAndConsentGate(t *testing.T) {
@@ -474,3 +475,42 @@ func TestServer_ShadowMode(t *testing.T) {
 		t.Fatalf("expected 200 from /api/v1/admin/audit, got %d", wAudit.Code)
 	}
 }
+
+func TestServer_UnifiedSinglePortSkillHub(t *testing.T) {
+	tempDataDir := t.TempDir()
+	skillHub, err := skillhub.NewServer(tempDataDir)
+	if err != nil {
+		t.Fatalf("failed to init skillhub: %v", err)
+	}
+
+	tokenSvc := NewTokenService(TokenConfig{
+		SecretKey: "secretsecretsecret123456789012345",
+	})
+	srv := NewCloudServer(tokenSvc)
+	srv.SetSkillHub(skillHub)
+
+	handler := srv.Routes()
+
+	// 1. Gateway standard endpoint on unified port
+	wHealth := httptest.NewRecorder()
+	handler.ServeHTTP(wHealth, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if wHealth.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /health on unified handler, got %d", wHealth.Code)
+	}
+
+	// 2. Skill Registry endpoint on unified port
+	wSkills := httptest.NewRecorder()
+	handler.ServeHTTP(wSkills, httptest.NewRequest(http.MethodGet, "/api/v1/skills", nil))
+	if wSkills.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/v1/skills on unified handler, got %d", wSkills.Code)
+	}
+
+	var skillsList []skillhub.SkillMetadata
+	if err := json.Unmarshal(wSkills.Body.Bytes(), &skillsList); err != nil {
+		t.Fatalf("failed to parse /api/v1/skills response: %v", err)
+	}
+	if len(skillsList) != 0 {
+		t.Fatalf("expected empty skills list initially, got %d", len(skillsList))
+	}
+}
+

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"avatar/internal/llm"
+	"avatar/pkg/skillhub"
 	"avatar/server"
 )
 
@@ -28,6 +29,18 @@ func main() {
 	})
 
 	cloudSrv := server.NewCloudServer(tokenSvc)
+
+	// Mount Skill Registry onto the unified Cloud Gateway port
+	skillDataDir := os.Getenv("SKILL_DATA_DIR")
+	if skillDataDir == "" {
+		skillDataDir = "./data/skillhub"
+	}
+	if skillHub, err := skillhub.NewServer(skillDataDir); err == nil {
+		cloudSrv.SetSkillHub(skillHub)
+		log.Printf("[Cloud Gateway] Skill Registry mounted on /api/v1/skills (Data: %s)", skillDataDir)
+	} else {
+		log.Printf("[Cloud Gateway] Warning: Failed to mount Skill Registry: %v", err)
+	}
 
 	llmBaseURL := os.Getenv("LLM_BASE_URL")
 	llmAPIKey := os.Getenv("LLM_API_KEY")
