@@ -122,9 +122,9 @@ sequenceDiagram
 
 ---
 
-## 3. 核心管道微观架构与深度剖析（宏观架构展开说明）
+## 3. 核心管道与 Harness 组件微观深度剖析（宏观架构展开说明）
 
-> 本章作为第 1 节“宏观系统架构图”中 **Core Real-time Pipeline** 与 **Harness** 的向下展开说明，将宏观概念（VAD/ASR、端侧 SLM、Chunker/TTS、Barge-in、Memory）逐一下钻，揭示内部微观 C++ 组件协作与底层工程机制。
+> 本章作为第 1 节“宏观系统架构图”的向下展开说明，将宏观图中的核心概念（VAD/ASR、端侧 SLM、Chunker/TTS、Barge-in、Memory、Cloud LLM、Router、Platform）逐一下钻，揭示内部微观 C++ 组件协作、代码实现与底层工程机制。
 
 ```mermaid
 flowchart LR
@@ -135,20 +135,29 @@ flowchart LR
         AudioIO --> Perception["SherpaOnnxPerceptionEngine<br/>(Silero VAD + Zipformer ASR)"]
     end
 
-    subgraph Decision["端侧大脑 (SLM 推理与决策)"]
+    subgraph HarnessSubsys["外层认知协同服务 (Harness Services)"]
+        direction TB
+        Router["ConversationRouter<br/>(端云双环路由 & DST 状态)"]
+        CloudBridge["CloudBridge<br/>(多轮 Chat 组装 & SSE 流)"]
+        MemStore["MemoryStore<br/>(Facts / Profiles 持久化)"]
+        ExplicitHandler["ExplicitMemoryHandler<br/>(口语指令拦截: 记住/忘掉)"]
+        Extractor["MemoryExtractor<br/>(后台异步长程画像抽取)"]
+        
+        Router -->|显式记忆指令| ExplicitHandler
+        ExplicitHandler --> MemStore
+        Extractor --> MemStore
+        CloudBridge -.->|持久化画像上下文| MemStore
+    end
+
+    subgraph CoreDecision["端侧实时计算核心 (Core Real-time)"]
         direction TB
         Arbiter{"IntentArbiter<br/>(意图分流仲裁器)"}
         MnnLlm["MnnLlmEngine<br/>(MNN-LLM / Prefix KV 复用)"]
-        Persona["CompanionPersona<br/>(伴侣人设 / 时间感知)"]
-    end
-
-    subgraph MemorySys["认知记忆系统 (Memory)"]
-        direction TB
         ThreeTier["ThreeTierMemory<br/>(L1轮次 / L2归纳 / L3事实)"]
-        Store["MemoryStore<br/>(原子安全持久化存储)"]
-        Extractor["MemoryExtractor<br/>(后台异步画像抽取)"]
-        ThreeTier <--> Store
-        Extractor --> Store
+        Persona["CompanionPersona<br/>(伴侣人设 / 时间感知)"]
+        
+        Arbiter --> MnnLlm
+        Arbiter -. 注入上下文 .-> ThreeTier
     end
 
     subgraph Egress["流式发声 (Chunker + TTS)"]
@@ -165,47 +174,96 @@ flowchart LR
         Affinity["CpuAffinity<br/>(异构 CPU 大小核性能绑定)"]
     end
 
-    Perception --> Arbiter
-    Arbiter --> MnnLlm
-    Arbiter -. 注入上下文 .-> ThreeTier
-    MnnLlm --> Chunker
+    %% 跨模块协同流转
+    Perception -->|识别文本| Router
+    Router -->|端侧快环| Arbiter
+    Router -->|云端慢环| CloudBridge
 
-    %% 打断与控制
+    MnnLlm -->|端侧 Token| Chunker
+    CloudBridge -->|云端 Token| Chunker
+    ThreeTier <-->|冷启动注入 / 事实同步| MemStore
+
+    %% 全双工打断控制流
     Perception -. "开嗓打断信号 (<=80ms)" .-> AudioIO
     Perception -. "打断即时回滚 KV 缓存" .-> MnnLlm
     Perception -. "清空待播切片队列" .-> Chunker
+    Perception -. "中断云端连接" .-> CloudBridge
+
+    %% 对话完成记忆沉淀
+    Chunker -->|轮次完成| Extractor
 ```
 
-### 3.1 声学感知前端 (VAD + ASR) 展开说明
+---
+
+### 第一部分：内层实时声学与计算管道 (Core Pipeline) 展开说明
+
+#### 3.1 声学感知前端 (VAD + ASR) 展开说明
 - **无锁声学缓冲 ([LockFreeRingBuffer.hpp](include/LockFreeRingBuffer.hpp))**：采用单产单消（SPSC）无锁环形队列，彻底隔离音频采播硬件中断线程与业务处理线程，保证音频采集零内存分配、零锁竞争、零卡顿。
 - **感知与识别引擎 ([SherpaOnnxPerceptionEngine.hpp](include/SherpaOnnxPerceptionEngine.hpp))**：集成神经/能量双模 VAD 与 Sherpa-ONNX 流式 Zipformer 模型，在 16kHz PCM 单声道输入下实现实时开嗓检测与 800ms 静音自然停顿截断，近实时输出转写文本。
 - **全双工音频驱动 ([FullDuplexAudioIO.hpp](include/FullDuplexAudioIO.hpp))**：管理采播双工模式切换与数据对齐，支持硬件 AEC 参考信号回路对接。
 
-### 3.2 端侧大脑 (SLM 推理与决策) 展开说明
+#### 3.2 端侧大脑 (SLM 推理与决策) 展开说明
 - **动态链接与容错隔离 ([MnnLlmEngine.hpp](include/MnnLlmEngine.hpp))**：采用 `dlopen`/`dlsym` 运行时动态绑定阿里 MNN-LLM 官方库 `libllm.so`，实现无权重/弱算力设备上的零崩溃启动（Crash-on-Load 安全防线）。
 - **Prefix KV Cache 预热复用**：冷启动时对固定的系统提示词（System Prompt）进行 Prefill 计算并冻结缓存，多轮推理仅需计算增量 Token（Incremental Prefill），将端侧首字生成时延（TTFT）从 ~140ms 降至 20~60ms。
 - **意图仲裁与人设 ([IntentArbiter.hpp](include/IntentArbiter.hpp) & [CompanionPersona.hpp](include/CompanionPersona.hpp))**：毫秒级结构化意图仲裁（本地控制 / 记忆指令 / 云端问答），结合时间感知（早晚动态问候语）与人设上下文构建极速 Prompt。
 
-### 3.3 流式微切句与发声合成 (Chunker + TTS) 展开说明
+#### 3.3 流式微切句与发声合成 (Chunker + TTS) 展开说明
 - **非对称微切句算法 ([StreamingSentenceChunker.hpp](include/StreamingSentenceChunker.hpp))**：
   - **首句阈值 `FIRST_CHUNK_MIN_BYTES = 6`**：接收到前 6 字节（约 2 个汉字，如“好的”、“收到”）即刻切出第一句送入 TTS，实现极致的口语首包响应（TTFT <=60ms）；
   - **后续阈值 `SUBSEQUENT_CHUNK_MIN_BYTES = 21`**：后续句子按 21 字节（约 7 个汉字）结合标点符号平滑合并切分，保证语音合成的自然语调与流式连贯性。
 - **静默工具调用拦截**：在 Token 流中自动拦截并提取 `<|tool_call|>...<|/tool_call|>` 结构化 JSON 负载，通过回调向业务层分发，避免合成引擎播报出机械文本。
 - **统一神经发声 (Unified Edge TTS)**：由端侧统一神经语音模型驱动 24kHz 高保真发音，消除端云音色割裂感。
 
-### 3.4 全双工打断仲裁中枢 (Barge-in) 展开说明
+#### 3.4 全双工打断仲裁中枢 (Barge-in) 展开说明
 - **毫秒级硬掐断**：用户播报中途一旦开嗓，Perception 引擎立即向 `AudioIO` 发送打断信号，<=80ms 内强制掐断扬声器 PCM 输出，并清空底层硬件回放缓冲区。
 - **KV Cache 精准截断回滚 (`RollbackTokens`)**：若大模型已预先生成 100 个 Token，但实际只播报了 30 个 Token 即被打断，将端侧 KV Cache 物理截断至实际已播报长度，避免未播报内容污染后续轮次的注意力上下文。
 - **看门狗与幻觉熔断 ([WatchdogAndRepetition.hpp](include/WatchdogAndRepetition.hpp))**：实时监测首字 TTFT 超时，并基于滑动窗口检测 N-gram 重复模式，当模型发生循环输出幻觉时主动熔断。
 - **CPU 异构核心调度 ([CpuAffinity.hpp](include/CpuAffinity.hpp))**：探测芯片性能核（Big Cores）与能效核（LITTLE Cores）拓扑，将声学线程与推理线程绑定到大核，防止系统动态降频引起的音频爆音丢帧。
 
-### 3.5 认知记忆系统 (Memory) 展开说明
+#### 3.5 端侧三级内存认知系统 (Three-Tier Memory) 展开说明
 - **三级内存模型 ([ThreeTierMemory.hpp](include/ThreeTierMemory.hpp))**：
   - **L1 (轮次缓冲)**：维护固定系统提示词与最近 4 轮活跃对话队列，支持打断时截断实际播报内容；
   - **L2 (闲暇归纳)**：当对话被淘汰出 L1（超出 6 轮）并在系统闲暇超过 10 秒后，触发后台异步语义归纳；
   - **L3 (事实库)**：内存态语义事实库，支持在端侧推理或云端组装时动态 Top-K 检索相关事实注入上下文。
-- **持久化落盘存储 ([MemoryStore.hpp](include/MemoryStore.hpp))**：负责事实库（Facts）、结构化用户画像（Profiles：身份/偏好/习惯等）、情境事件（Episodes）的原子写盘与冷启动载入。
-- **异步长程记忆抽取 ([MemoryExtractor.hpp](include/MemoryExtractor.hpp))**：运行于独立后台低优先级线程，轮次结束时无阻塞启发式提取画像，增量写入持久化并同步回内存态 L3。
+
+---
+
+### 第二部分：外层认知协同与持久化服务 (Harness Services) 展开说明
+
+#### 3.6 对话状态与双环路由器 ([ConversationRouter.hpp](include/ConversationRouter.hpp))
+- **多轮对话状态跟踪 (DST)**：维护上下文领域、槽位与当前会话执行状态，避免简单的一问一答式割裂。
+- **端云双环分流决策规则**：
+  - `LOCAL_FAST`：控制指令、设备状态、人设互动，直接命中端侧 SLM 快环（<=150ms）；
+  - `LOCAL_MEMORY`：口语记忆增删指令，分流至显式记忆处理器；
+  - `CLOUD_GATEWAY`：开放式闲聊、复杂问答、多工具协同，组装上下文流转至云端慢环；
+  - 离线降级策略：在弱网或 `is_offline = true` 模式下，强制所有请求在端侧兜底。
+
+#### 3.7 云端大模型多轮认知流代理 ([CloudBridge.hpp](include/CloudBridge.hpp))
+- **全量上下文组装 (`BuildRequestBody`)**：彻底解决云端大模型的“多轮失忆”问题。自动从 Core 提取 L1 历史对话轮次，融合 MemoryStore 的用户画像与 L3 检索事实，封装为 OpenAI 标准 Chat Completions JSON。
+- **流式 SSE 协议消费**：通过非阻塞网络客户端建立 Server-Sent Events 流式长连接，将云端返回的实时 Token 逐字喂给 Core 的流式切句器（Chunker）。
+- **打断毫秒级熔断 (`Abort`)**：当全双工打断发生时，立即终止底层 HTTP SSE 传输连接并重置内部协程/线程，避免无用云端 Token 继续下发浪费带宽与算力。
+
+#### 3.8 长期记忆持久化存储 ([MemoryStore.hpp](include/MemoryStore.hpp))
+- **三维持久化模型**：
+  - **Facts (事实库)**：与 Core::ThreeTierMemory L3 对齐的语义事实文本条目；
+  - **Profiles (结构化画像)**：包含 `category`（身份/喜好/习惯）、`key`、`value` 的标签化画像；
+  - **Episodes (情景事件)**：记录带有时间戳与标签的事件摘要备忘。
+- **原子安全落盘**：依赖平台抽象层 `IFileSystem` 实现跨平台原子写盘，防止突然掉电或进程被杀导致的数据损坏，支持冷启动即时全量载入并灌入 Core 运行时。
+
+#### 3.9 异步长程记忆抽取与显式记忆指令 ([MemoryExtractor.hpp](include/MemoryExtractor.hpp) & [ExplicitMemoryHandler.hpp](include/ExplicitMemoryHandler.hpp))
+- **异步长程记忆抽取 (MemoryExtractor)**：
+  - 拥有独立的后台低优先级工作线程与线程安全任务队列；
+  - 监听每轮对话完成回调（`OnTurnCompleted`），在系统闲暇时异步执行极速启发式抽取，自动挖掘用户偏好与事实，同步写入持久化并反哺 Core L3。
+- **显式口语记忆指令拦截 (ExplicitMemoryHandler)**：
+  - 拦截用户主动口语意图（如“记住我叫小明”、“记住我喜欢喝美式”、“忘掉咖啡”）；
+  - 即时解析指令并执行持久化存储的增删改查，同时向 Core 返回口语确认话术（“好的，我已经记住了”），由 TTS 播报。
+
+#### 3.10 引擎总门面与跨平台抽象注入 ([Harness.hpp](include/Harness.hpp) & [platform/](include/platform/))
+- **总门面中枢 (Harness Facade)**：组合 Core::AudioAgentPipeline 与 Harness 外层服务，在冷启动时载入持久化记忆注入 Core，对话中负责多轮路由调度，并负责全局级联观察者（Observer）事件分发。
+- **跨平台纯虚抽象接口 ([platform/](include/platform/))**：
+  - `IFileSystem`：文件读取、原子写入、数据目录路径抽象（POSIX 与 Android filesDir 适配）；
+  - `IHttpClient`：流式 SSE 连接、POST 请求抽象（用于接入 OkHttp、NSURLSession 或 libcurl）；
+  - `IAudioDevice`：跨平台音频设备采播生命周期抽象（Oboe / CoreAudio 平台适配）。
 
 ---
 
