@@ -1,0 +1,11 @@
+{
+  "character_id": "baymax",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "waving": "[ACTION:waving]",
+    "inflate": "[ACTION:jumping]",
+    "hug": "[ACTION:review]",
+    "scan": "[ACTION:roam]",
+    "sleep": "[ACTION:sleep]"
+  }
+}

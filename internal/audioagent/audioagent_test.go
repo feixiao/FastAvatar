@@ -310,3 +310,56 @@ func TestPipeline_DynamicSkillsAndGoutoujunshi(t *testing.T) {
 	}
 }
 
+func TestPipeline_DynamicCharactersAndBaymax(t *testing.T) {
+	var switchedPersona string
+	pipeline := NewPipeline("", PipelineCallbacks{
+		OnPersonaSwitched: func(personaID, personaName string) {
+			switchedPersona = personaID
+		},
+	})
+	defer pipeline.Close()
+
+	if !pipeline.Start() {
+		t.Fatalf("failed to start pipeline")
+	}
+	defer pipeline.Stop()
+
+	// 1. 加载 assets/characters 目录下的角色灵魂包 (包含 baymax 与 whale)
+	charsDir := "../../assets/characters"
+	count := pipeline.LoadCharacters(charsDir)
+	if count < 2 {
+		t.Fatalf("expected at least 2 characters loaded from %s, got %d", charsDir, count)
+	}
+
+	charCount := pipeline.GetCharacterCount()
+	if charCount < 2 {
+		t.Fatalf("expected character count >= 2, got %d", charCount)
+	}
+
+	// 2. 显式切换至大白 (Baymax)
+	ok := pipeline.SetPersona("baymax")
+	if !ok {
+		t.Fatalf("failed to set persona to baymax")
+	}
+
+	activePersona := pipeline.GetPersona()
+	if activePersona != "baymax" {
+		t.Errorf("expected active persona baymax, got %s", activePersona)
+	}
+
+	// 3. 口语意图触发切槽测试 (通过 SubmitUserQuery 触发 "呼叫大白")
+	pipeline.SubmitUserQuery("呼叫大白")
+	time.Sleep(30 * time.Millisecond)
+
+	if switchedPersona != "baymax" {
+		t.Errorf("expected OnPersonaSwitched to be baymax, got %s", switchedPersona)
+	}
+
+	// 4. 热重载测试
+	reloaded := pipeline.ReloadCharacters()
+	if reloaded < 2 {
+		t.Fatalf("expected reloaded characters >= 2, got %d", reloaded)
+	}
+}
+
+

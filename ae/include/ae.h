@@ -117,6 +117,14 @@ AE_API size_t ae_get_skill_count(const ae_engine_t* engine);
 AE_API bool ae_set_active_skill(ae_engine_t* engine, const char* skill_id);
 AE_API size_t ae_reload_skills(ae_engine_t* engine);
 
+// -------------------------------------------------------------
+// 8. 角色灵魂中枢与动态扩展管理 (Character & Soul Engine)
+// -------------------------------------------------------------
+AE_API size_t ae_load_characters(ae_engine_t* engine, const char* characters_dir);
+AE_API size_t ae_get_character_count(const ae_engine_t* engine);
+AE_API bool ae_set_active_character(ae_engine_t* engine, const char* character_id);
+AE_API size_t ae_reload_characters(ae_engine_t* engine);
+
 // =============================================================
 // 向后兼容符号定义 (Backward Compatibility Aliases)
 // =============================================================
@@ -196,6 +204,10 @@ AE_API size_t harness_load_skills(harness_t* handle, const char* skills_dir);
 AE_API size_t harness_get_skill_count(const harness_t* handle);
 AE_API bool harness_set_active_skill(harness_t* handle, const char* skill_id);
 AE_API size_t harness_reload_skills(harness_t* handle);
+AE_API size_t harness_load_characters(harness_t* handle, const char* characters_dir);
+AE_API size_t harness_get_character_count(const harness_t* handle);
+AE_API bool harness_set_active_character(harness_t* handle, const char* character_id);
+AE_API size_t harness_reload_characters(harness_t* handle);
 AE_API void harness_free_string(char* str);
 
 #ifdef __cplusplus

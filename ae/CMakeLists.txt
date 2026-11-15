@@ -44,6 +44,7 @@ set(AE_SOURCES
     src/MemoryExtractor.cpp
     src/ConversationRouter.cpp
     src/SkillRegistry.cpp
+    src/CharacterRegistry.cpp
     src/Harness.cpp
     src/ae_c_api.cpp
     src/platform/PosixFileSystem.cpp

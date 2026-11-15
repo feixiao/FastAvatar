@@ -10,6 +10,7 @@
 #include "ConversationRouter.hpp"
 #include "AudioAgentPipeline.hpp"
 #include "SkillRegistry.hpp"
+#include "CharacterRegistry.hpp"
 
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@ struct HarnessConfig {
     std::string app_data_dir{""};
     std::string memory_file{"memory.json"};
     std::string skills_dir{"assets/skills"};
+    std::string characters_dir{"assets/characters"};
     std::string system_prompt{""};
     bool cloud_enabled{true};
     bool is_offline{false};
@@ -87,6 +89,7 @@ public:
     std::shared_ptr<ConversationRouter> GetRouter() const { return router_; }
     std::shared_ptr<ExplicitMemoryHandler> GetMemoryHandler() const { return memory_handler_; }
     std::shared_ptr<SkillRegistry> GetSkillRegistry() const { return skill_registry_; }
+    std::shared_ptr<CharacterRegistry> GetCharacterRegistry() const { return character_registry_; }
 
     void SetObserver(audio_agent::PipelineObserver observer);
 
@@ -102,6 +105,7 @@ private:
     std::shared_ptr<MemoryExtractor> memory_extractor_;
     std::shared_ptr<ConversationRouter> router_;
     std::shared_ptr<SkillRegistry> skill_registry_;
+    std::shared_ptr<CharacterRegistry> character_registry_;
 
     HarnessConfig config_;
     audio_agent::PipelineObserver observer_;

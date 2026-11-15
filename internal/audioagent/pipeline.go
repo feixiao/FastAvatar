@@ -347,3 +347,35 @@ func (p *Pipeline) ReloadSkills() int {
 	}
 	return int(C.ae_reload_skills(p.handle))
 }
+
+// LoadCharacters dynamically loads external character soul packages (e.g. assets/characters/baymax).
+func (p *Pipeline) LoadCharacters(charactersDir string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil || charactersDir == "" {
+		return 0
+	}
+	cDir := C.CString(charactersDir)
+	defer C.free(unsafe.Pointer(cDir))
+	return int(C.ae_load_characters(p.handle, cDir))
+}
+
+// GetCharacterCount returns the number of active registered characters.
+func (p *Pipeline) GetCharacterCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil {
+		return 0
+	}
+	return int(C.ae_get_character_count(p.handle))
+}
+
+// ReloadCharacters reloads external characters from disk without stopping the pipeline.
+func (p *Pipeline) ReloadCharacters() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle == nil {
+		return 0
+	}
+	return int(C.ae_reload_characters(p.handle))
+}

@@ -293,6 +293,43 @@ size_t ae_reload_skills(ae_engine_t* engine) {
     return count;
 }
 
+// -------------------------------------------------------------
+// 8. Character & Soul Engine
+// -------------------------------------------------------------
+
+size_t ae_load_characters(ae_engine_t* engine, const char* characters_dir) {
+    if (!engine || !engine->harness || !characters_dir) return 0;
+    auto registry = engine->harness->GetCharacterRegistry();
+    if (!registry) return 0;
+    size_t count = registry->DiscoverAndLoad(characters_dir);
+    if (engine->pipeline) {
+        registry->SyncToPersonaManager(engine->pipeline->GetPersonaManager());
+    }
+    return count;
+}
+
+size_t ae_get_character_count(const ae_engine_t* engine) {
+    if (!engine || !engine->harness) return 0;
+    auto registry = engine->harness->GetCharacterRegistry();
+    return registry ? registry->GetCharacterCount() : 0;
+}
+
+bool ae_set_active_character(ae_engine_t* engine, const char* character_id) {
+    if (!engine || !engine->pipeline || !character_id) return false;
+    return engine->pipeline->SetPersona(character_id);
+}
+
+size_t ae_reload_characters(ae_engine_t* engine) {
+    if (!engine || !engine->harness) return 0;
+    auto registry = engine->harness->GetCharacterRegistry();
+    if (!registry) return 0;
+    size_t count = registry->Reload();
+    if (engine->pipeline) {
+        registry->SyncToPersonaManager(engine->pipeline->GetPersonaManager());
+    }
+    return count;
+}
+
 // =============================================================
 // Backward Compatibility Implementation
 // =============================================================
@@ -401,4 +438,8 @@ size_t harness_load_skills(harness_t* handle, const char* skills_dir) { return a
 size_t harness_get_skill_count(const harness_t* handle) { return ae_get_skill_count(handle); }
 bool harness_set_active_skill(harness_t* handle, const char* skill_id) { return ae_set_active_skill(handle, skill_id); }
 size_t harness_reload_skills(harness_t* handle) { return ae_reload_skills(handle); }
+size_t harness_load_characters(harness_t* handle, const char* characters_dir) { return ae_load_characters(handle, characters_dir); }
+size_t harness_get_character_count(const harness_t* handle) { return ae_get_character_count(handle); }
+bool harness_set_active_character(harness_t* handle, const char* character_id) { return ae_set_active_character(handle, character_id); }
+size_t harness_reload_characters(harness_t* handle) { return ae_reload_characters(handle); }
 void harness_free_string(char* str) { ae_free_string(str); }

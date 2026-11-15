@@ -13,6 +13,8 @@
 #include "CloudBridge.hpp"
 #include "MemoryExtractor.hpp"
 #include "ConversationRouter.hpp"
+#include "SkillRegistry.hpp"
+#include "CharacterRegistry.hpp"
 #include "harness_c_api.h"
 #include "platform/PosixFileSystem.hpp"
 #include "platform/MockHttpClient.hpp"
@@ -495,6 +497,94 @@ void TestSkillRegistryAndDynamicSkills() {
     std::cout << "[PASS] SkillRegistry & Dynamic Skill Engine passed all tests." << std::endl;
 }
 
+void TestCharacterRegistryAndSoulEngine() {
+    std::cout << "=== Running Test: CharacterRegistry & Baymax Soul Engine ===" << std::endl;
+
+    auto posix_fs = std::make_shared<PosixFileSystem>();
+    CharacterRegistry registry(posix_fs);
+
+    // 1. 扫描 assets/characters 目录
+    std::string chars_dir = "assets/characters";
+    if (!fs::exists(chars_dir)) {
+        chars_dir = "../../assets/characters";
+    }
+    ASSERT_TRUE(fs::exists(chars_dir));
+
+    size_t loaded = registry.DiscoverAndLoad(chars_dir);
+    ASSERT_TRUE(loaded >= 2);
+    ASSERT_TRUE(registry.HasCharacter("baymax"));
+    ASSERT_TRUE(registry.HasCharacter("whale"));
+
+    CharacterManifest baymax;
+    bool found = registry.GetCharacter("baymax", baymax);
+    ASSERT_TRUE(found);
+    ASSERT_EQ(baymax.id, "baymax");
+    ASSERT_TRUE(baymax.name.find("大白") != std::string::npos);
+    ASSERT_EQ(baymax.badge, "🤖");
+    ASSERT_TRUE(!baymax.system_prompt.empty());
+    ASSERT_TRUE(!baymax.edge_prompt.empty());
+    ASSERT_TRUE(baymax.speech_rate == 0.95f);
+
+    // 2. 口语触发词嗅探测试
+    std::string match1 = registry.MatchTrigger("大白你在吗");
+    ASSERT_EQ(match1, "baymax");
+
+    std::string match2 = registry.MatchTrigger("切换大白模式");
+    ASSERT_EQ(match2, "baymax");
+
+    std::string match3 = registry.MatchTrigger("切到大肥鱼");
+    ASSERT_EQ(match3, "whale");
+
+    // 3. 端侧 3B 小模型专属交互协议与微规则测试
+    // 3.1 情绪扫描协议 (用户表达疲惫/难过)
+    std::string prompt_scan = registry.AssembleCharacterPrompt("baymax", "大白我今天上班好累啊", /*is_edge_slm=*/true);
+    ASSERT_TRUE(prompt_scan.find("【交互协议触发-情绪扫描】") != std::string::npos);
+    ASSERT_TRUE(prompt_scan.find("1 到 10 分") != std::string::npos);
+    ASSERT_TRUE(prompt_scan.size() < 1400);
+
+    // 3.2 物理安慰模拟 (用户表达需要安慰/抱抱)
+    std::string prompt_hug = registry.AssembleCharacterPrompt("baymax", "抱抱我大白", /*is_edge_slm=*/true);
+    ASSERT_TRUE(prompt_hug.find("【交互协议触发-物理安慰】") != std::string::npos);
+    ASSERT_TRUE(prompt_hug.find("充气膨胀") != std::string::npos);
+
+    // 3.3 结束协议 (用户说好多了/谢谢)
+    std::string prompt_end = registry.AssembleCharacterPrompt("baymax", "好多了，谢谢大白", /*is_edge_slm=*/true);
+    ASSERT_TRUE(prompt_end.find("【交互协议触发-结束协议】") != std::string::npos);
+    ASSERT_TRUE(prompt_end.find("我很高兴你对我的护理感到满意") != std::string::npos);
+
+    // 4. 同步至伴侣人格中枢 (Sync to CompanionPersonaManager)
+    audio_agent::CompanionPersonaManager persona_mgr;
+    registry.SyncToPersonaManager(persona_mgr);
+
+    std::string confirmation;
+    audio_agent::PersonaSlot new_slot;
+    bool switched = persona_mgr.TryInterceptPersonaSwitch("呼叫大白", confirmation, new_slot);
+    ASSERT_TRUE(switched);
+    ASSERT_EQ(new_slot.id, "baymax");
+    ASSERT_TRUE(confirmation.find("电量恢复") != std::string::npos);
+
+    // 5. C API 扩展测试
+    std::string test_dir = GetTempTestDir();
+    harness_callbacks_t cbs{};
+    harness_t* handle = harness_create(test_dir.c_str(), "http://127.0.0.1:8080/api/v1/chat/completions", "你是测试伴侣", &cbs);
+    ASSERT_TRUE(handle != nullptr);
+
+    size_t c_loaded = harness_load_characters(handle, chars_dir.c_str());
+    ASSERT_TRUE(c_loaded >= 2);
+    ASSERT_TRUE(harness_get_character_count(handle) >= 2);
+
+    bool set_ok = harness_set_active_character(handle, "baymax");
+    ASSERT_TRUE(set_ok);
+
+    size_t reloaded = harness_reload_characters(handle);
+    ASSERT_TRUE(reloaded >= 2);
+
+    harness_destroy(handle);
+    fs::remove_all(test_dir);
+
+    std::cout << "[PASS] CharacterRegistry & Baymax Soul Engine passed all tests." << std::endl;
+}
+
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
@@ -508,6 +598,7 @@ void RunHarnessTestSuites() {
     TestHarnessEndToEnd();
     TestHarnessCApi();
     TestSkillRegistryAndDynamicSkills();
+    TestCharacterRegistryAndSoulEngine();
 
-    std::cout << "\nALL 8 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 9 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

@@ -84,7 +84,16 @@ bool Harness::Init(const HarnessConfig& config) {
         }
     }
 
-    // 8. 配置 PipelineObserver 级联回调
+    // 8. 初始化角色灵魂注册中枢并扫描加载角色包
+    character_registry_ = std::make_shared<CharacterRegistry>(fs_);
+    if (!config_.characters_dir.empty()) {
+        character_registry_->DiscoverAndLoad(config_.characters_dir);
+        if (pipeline_) {
+            character_registry_->SyncToPersonaManager(pipeline_->GetPersonaManager());
+        }
+    }
+
+    // 9. 配置 PipelineObserver 级联回调
     audio_agent::PipelineObserver obs = observer_;
     auto user_on_turn_completed = obs.on_turn_completed;
 
@@ -169,6 +178,15 @@ void Harness::SubmitQuery(const std::string& query) {
         std::string profile_prompt = memory_store_ ? memory_store_->FormatMemoryPrompt() : "";
         std::string sys_prompt = pipeline_->GetMemory().GetSystemPrompt();
 
+        // 若当前处于外部角色灵魂模式，动态装配角色 System Prompt
+        if (character_registry_) {
+            auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+            CharacterManifest active_char;
+            if (character_registry_->GetCharacter(active_slot.id, active_char)) {
+                sys_prompt = character_registry_->AssembleCharacterPrompt(active_slot.id, query, /*is_edge_slm=*/false);
+            }
+        }
+
         // Progressive Disclosure: 若当前处于外部技能模式，动态按需装配知识库切片
         if (skill_registry_) {
             auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
@@ -182,13 +200,22 @@ void Harness::SubmitQuery(const std::string& query) {
         return;
     }
 
-    // 4. 端侧 SLM 快环或系统指令 (若处于技能模式，注入专为 3B 深度蒸馏的 Prompt)
-    if (decision.route == ExecutionRoute::EDGE_SLM && skill_registry_) {
+    // 4. 端侧 SLM 快环或系统指令 (若处于角色/技能模式，注入专为 3B 深度蒸馏的 Prompt 与专属交互协议)
+    if (decision.route == ExecutionRoute::EDGE_SLM) {
         auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
-        SkillManifest active_skill;
-        if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
-            std::string edge_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 200, /*is_edge_slm=*/true);
-            pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
+        if (character_registry_) {
+            CharacterManifest active_char;
+            if (character_registry_->GetCharacter(active_slot.id, active_char)) {
+                std::string edge_prompt = character_registry_->AssembleCharacterPrompt(active_slot.id, query, /*is_edge_slm=*/true);
+                pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
+            }
+        }
+        if (skill_registry_) {
+            SkillManifest active_skill;
+            if (skill_registry_->GetSkill(active_slot.id, active_skill)) {
+                std::string edge_prompt = skill_registry_->AssembleSkillPrompt(active_slot.id, query, 200, /*is_edge_slm=*/true);
+                pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
+            }
         }
     }
     pipeline_->SubmitUserQuery(query);
