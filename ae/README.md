@@ -58,18 +58,18 @@ flowchart TB
 
         %% 全双工打断控制流
         Perception -.->|播报中检测到用户开嗓| BargeInCtrl
-        BargeInCtrl -.->|1. 掐断放音与清空切句缓冲| Synthesis
-        BargeInCtrl -.->|2. 精准回滚 KV Cache 缓存| DecisionBrain
-        BargeInCtrl -.->|3. 异步终止云端流式连接| CloudBridge
+        BargeInCtrl -.->|掐断放音与清空切句缓冲| Synthesis
+        BargeInCtrl -.->|精准回滚 KV Cache 缓存| DecisionBrain
+        BargeInCtrl -.->|异步终止云端流式连接| CloudBridge
 
         %% 轮次结束与画像沉淀
         Synthesis -->|对话轮次结束| MemoryExtractor
         MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
     end
 
-    Callers -->|麦克风采音输入 (16kHz PCM)| Perception
-    Callers -->|文本查询投递 / 交互调度 / 状态监听| Router
-    Synthesis -->|扬声器播音输出 (24kHz PCM)| Callers
+    Callers -->|麦克风音频输入 16kHz PCM| Perception
+    Callers -->|文本查询投递与状态监听| Router
+    Synthesis -->|扬声器音频输出 24kHz PCM| Callers
 ```
 
 ---
