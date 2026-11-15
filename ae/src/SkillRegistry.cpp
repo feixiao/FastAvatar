@@ -279,16 +279,30 @@ std::string SkillRegistry::AssembleSkillPrompt(
         if (query.empty()) return prompt;
 
         // 微规则轻量匹配 (仅注入一条 25~30 字高密度微锦囊，零文件读写 I/O 开销)
-        if (query.find("吵架") != std::string::npos || query.find("矛盾") != std::string::npos || query.find("生气") != std::string::npos) {
-            prompt += "\n\n【微锦囊】：先认对方情绪，不反驳细节，给出一句台阶让气氛降温。";
-        } else if (query.find("冷淡") != std::string::npos || query.find("敷衍") != std::string::npos || query.find("不理") != std::string::npos || query.find("哦") != std::string::npos) {
-            prompt += "\n\n【微锦囊】：降低回复频率，不发连珠炮追问，以轻松开放句收尾。";
-        } else if (query.find("约会") != std::string::npos || query.find("见面") != std::string::npos || query.find("吃饭") != std::string::npos || query.find("看电影") != std::string::npos) {
-            prompt += "\n\n【微锦囊】：由模糊试探转为具体时间地点，理由日常化，留出退路。";
-        } else if (query.find("夸") != std::string::npos || query.find("好感") != std::string::npos || query.find("破冰") != std::string::npos) {
-            prompt += "\n\n【微锦囊】：夸具体审美或细节，不夸泛泛长相，带幽默互动。";
-        } else if (query.find("分手") != std::string::npos || query.find("内耗") != std::string::npos || query.find("纠结") != std::string::npos) {
-            prompt += "\n\n【微锦囊】：看对方真实投入而非口头承诺，不把得到某人当唯一胜利。";
+        if (skill_id == "serenechat") {
+            if (query.find("累") != std::string::npos || query.find("加班") != std::string::npos || query.find("困") != std::string::npos) {
+                prompt += "\n\n【女友贴心】：给温柔安慰，提醒对方歇会儿，主动递关怀。";
+            } else if (query.find("开心") != std::string::npos || query.find("棒") != std::string::npos || query.find("好消息") != std::string::npos) {
+                prompt += "\n\n【女友贴心】：真诚替对方开心鼓劲，约定吃好吃的犒劳。";
+            } else if (query.find("难受") != std::string::npos || query.find("委屈") != std::string::npos || query.find("伤心") != std::string::npos) {
+                prompt += "\n\n【女友贴心】：耐心陪伴倾听，温柔安抚，表达一直在身边。";
+            } else if (query.find("晚安") != std::string::npos || query.find("睡") != std::string::npos) {
+                prompt += "\n\n【女友贴心】：轻声说晚安，提醒放下手机，温馨哄睡。";
+            } else if (query.find("早") != std::string::npos) {
+                prompt += "\n\n【女友贴心】：元气问早，提醒吃早餐，开启美好一天。";
+            }
+        } else {
+            if (query.find("吵架") != std::string::npos || query.find("矛盾") != std::string::npos || query.find("生气") != std::string::npos) {
+                prompt += "\n\n【微锦囊】：先认对方情绪，不反驳细节，给出一句台阶让气氛降温。";
+            } else if (query.find("冷淡") != std::string::npos || query.find("敷衍") != std::string::npos || query.find("不理") != std::string::npos || query.find("哦") != std::string::npos) {
+                prompt += "\n\n【微锦囊】：降低回复频率，不发连珠炮追问，以轻松开放句收尾。";
+            } else if (query.find("约会") != std::string::npos || query.find("见面") != std::string::npos || query.find("吃饭") != std::string::npos || query.find("看电影") != std::string::npos) {
+                prompt += "\n\n【微锦囊】：由模糊试探转为具体时间地点，理由日常化，留出退路。";
+            } else if (query.find("夸") != std::string::npos || query.find("好感") != std::string::npos || query.find("破冰") != std::string::npos) {
+                prompt += "\n\n【微锦囊】：夸具体审美或细节，不夸泛泛长相，带幽默互动。";
+            } else if (query.find("分手") != std::string::npos || query.find("内耗") != std::string::npos || query.find("纠结") != std::string::npos) {
+                prompt += "\n\n【微锦囊】：看对方真实投入而非口头承诺，不把得到某人当唯一胜利。";
+            }
         }
         return prompt;
     }

@@ -404,8 +404,9 @@ void TestSkillRegistryAndDynamicSkills() {
     ASSERT_TRUE(fs::exists(skills_dir));
 
     size_t loaded = registry.DiscoverAndLoad(skills_dir);
-    ASSERT_TRUE(loaded >= 1);
+    ASSERT_TRUE(loaded >= 2);
     ASSERT_TRUE(registry.HasSkill("goutoujunshi"));
+    ASSERT_TRUE(registry.HasSkill("serenechat"));
 
     SkillManifest goutou;
     bool found = registry.GetSkill("goutoujunshi", goutou);
@@ -415,12 +416,22 @@ void TestSkillRegistryAndDynamicSkills() {
     ASSERT_TRUE(!goutou.system_prompt.empty());
     ASSERT_TRUE(goutou.triggers.size() > 0);
 
+    SkillManifest serene;
+    bool found_serene = registry.GetSkill("serenechat", serene);
+    ASSERT_TRUE(found_serene);
+    ASSERT_EQ(serene.id, "serenechat");
+    ASSERT_TRUE(serene.name.find("小龙虾") != std::string::npos);
+    ASSERT_TRUE(!serene.edge_prompt.empty());
+
     // 2. 口语触发词嗅探测试 (Intent Interception)
     std::string matched1 = registry.MatchTrigger("帮我看下这段聊天记录怎么回");
     ASSERT_EQ(matched1, "goutoujunshi");
 
     std::string matched2 = registry.MatchTrigger("切到军师模式");
     ASSERT_EQ(matched2, "goutoujunshi");
+
+    std::string matched_serene = registry.MatchTrigger("切到虚拟女友模式");
+    ASSERT_EQ(matched_serene, "serenechat");
 
     std::string matched3 = registry.MatchTrigger("打开客厅的空调");
     ASSERT_EQ(matched3, "");
@@ -440,6 +451,13 @@ void TestSkillRegistryAndDynamicSkills() {
     // 验证 Token 预算保护：总字节数在 1200 字节以内 (大约 <= 350 字 / <= 280 Tokens)
     ASSERT_TRUE(edge_prompt.size() < 1200);
 
+    // 3.3 SereneChat 端侧快环 (3B 极速): 贴心关怀微规则
+    std::string serene_edge = registry.AssembleSkillPrompt("serenechat", "今天加班好累啊", 200, /*is_edge_slm=*/true);
+    ASSERT_TRUE(serene_edge.find("小龙虾") != std::string::npos);
+    ASSERT_TRUE(serene_edge.find("【女友贴心】") != std::string::npos);
+    ASSERT_TRUE(serene_edge.find("给温柔安慰") != std::string::npos);
+    ASSERT_TRUE(serene_edge.size() < 1200);
+
     // 4. 同步至伴侣人格中枢 (Sync to CompanionPersonaManager)
     audio_agent::CompanionPersonaManager persona_mgr;
     registry.SyncToPersonaManager(persona_mgr);
@@ -451,6 +469,10 @@ void TestSkillRegistryAndDynamicSkills() {
     ASSERT_EQ(new_slot.id, "goutoujunshi");
     ASSERT_TRUE(confirmation.find("军师已上线") != std::string::npos);
 
+    bool switched_serene = persona_mgr.TryInterceptPersonaSwitch("切换女友", confirmation, new_slot);
+    ASSERT_TRUE(switched_serene);
+    ASSERT_EQ(new_slot.id, "serenechat");
+
     // 5. C API 技能扩展测试
     std::string test_dir = GetTempTestDir();
     harness_callbacks_t cbs{};
@@ -458,14 +480,14 @@ void TestSkillRegistryAndDynamicSkills() {
     ASSERT_TRUE(handle != nullptr);
 
     size_t c_loaded = harness_load_skills(handle, skills_dir.c_str());
-    ASSERT_TRUE(c_loaded >= 1);
-    ASSERT_TRUE(harness_get_skill_count(handle) >= 1);
+    ASSERT_TRUE(c_loaded >= 2);
+    ASSERT_TRUE(harness_get_skill_count(handle) >= 2);
 
-    bool set_ok = harness_set_active_skill(handle, "goutoujunshi");
+    bool set_ok = harness_set_active_skill(handle, "serenechat");
     ASSERT_TRUE(set_ok);
 
     size_t reloaded = harness_reload_skills(handle);
-    ASSERT_TRUE(reloaded >= 1);
+    ASSERT_TRUE(reloaded >= 2);
 
     harness_destroy(handle);
     fs::remove_all(test_dir);

@@ -264,16 +264,16 @@ func TestPipeline_DynamicSkillsAndGoutoujunshi(t *testing.T) {
 	}
 	defer pipeline.Stop()
 
-	// 1. 加载 assets/skills 目录下的技能包 (包含 goutoujunshi)
+	// 1. 加载 assets/skills 目录下的技能包 (包含 goutoujunshi 与 serenechat)
 	skillsDir := "../../assets/skills"
 	count := pipeline.LoadSkills(skillsDir)
-	if count < 1 {
-		t.Fatalf("expected at least 1 skill loaded from %s, got %d", skillsDir, count)
+	if count < 2 {
+		t.Fatalf("expected at least 2 skills loaded from %s, got %d", skillsDir, count)
 	}
 
 	skillCount := pipeline.GetSkillCount()
-	if skillCount < 1 {
-		t.Fatalf("expected skill count >= 1, got %d", skillCount)
+	if skillCount < 2 {
+		t.Fatalf("expected skill count >= 2, got %d", skillCount)
 	}
 
 	// 2. 显式切换至狗头军师技能卡槽
@@ -295,10 +295,18 @@ func TestPipeline_DynamicSkillsAndGoutoujunshi(t *testing.T) {
 		t.Errorf("expected OnPersonaSwitched to be goutoujunshi, got %s", switchedPersona)
 	}
 
-	// 4. 热重载测试
+	// 4. 口语意图切换至虚拟女友小龙虾
+	pipeline.SubmitUserQuery("切换女友")
+	time.Sleep(30 * time.Millisecond)
+
+	if switchedPersona != "serenechat" {
+		t.Errorf("expected OnPersonaSwitched to be serenechat, got %s", switchedPersona)
+	}
+
+	// 5. 热重载测试
 	reloaded := pipeline.ReloadSkills()
-	if reloaded < 1 {
-		t.Fatalf("expected reloaded skills >= 1, got %d", reloaded)
+	if reloaded < 2 {
+		t.Fatalf("expected reloaded skills >= 2, got %d", reloaded)
 	}
 }
 
