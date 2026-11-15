@@ -17,8 +17,8 @@ flowchart TB
 
     subgraph UnifiedAPI["统一 C API 接口层 (ae/include/ae.h)"]
         direction TB
-        CAPI["ae_* 核心 API<br/>• 生命周期: ae_create / ae_start / ae_stop / ae_destroy<br/>• 声学推拉: ae_push_mic_pcm (16kHz) / ae_pull_speaker_pcm (24kHz)<br/>• 意图调度: ae_submit_query / ae_trigger_barge_in<br/>• 记忆管理: ae_save_memory / ae_get_all_facts_json<br/>• 流式断句: ae_chunker_*"]
-        Compat["向后兼容层<br/>• audio_agent.h (原 core 接口别名)<br/>• harness_c_api.h (原 harness 接口别名)"]
+        CAPI["ae_* 核心 API<br/>- 生命周期: ae_create / ae_start / ae_stop / ae_destroy<br/>- 声学推拉: ae_push_mic_pcm (16kHz) / ae_pull_speaker_pcm (24kHz)<br/>- 意图调度: ae_submit_query / ae_trigger_barge_in<br/>- 记忆管理: ae_save_memory / ae_get_all_facts_json<br/>- 流式断句: ae_chunker_*"]
+        Compat["向后兼容层<br/>- audio_agent.h (原 core 接口别名)<br/>- harness_c_api.h (原 harness 接口别名)"]
     end
 
     subgraph AE["AI Audio Engine (ae 引擎内核)"]
@@ -80,25 +80,25 @@ flowchart TB
     UnifiedAPI --> CorePipeline
 
     %% Harness ↔ Platform
-    MemoryStore -. 读写 memory.json .-> IFile
-    CloudBridge -. SSE 流式请求 .-> IHttp
+    MemoryStore -.->|读写持久化文件| IFile
+    CloudBridge -.->|SSE 流式请求| IHttp
 
     %% Pipeline ↔ Harness 协作
-    Arbiter -- "本地快环 (≤150ms)" --> FastSLM
-    Arbiter -- "云端慢环请求" --> CloudBridge
-    Arbiter -- "显式记忆指令" --> ExplicitMemory
+    Arbiter -->|本地快环 <=150ms| FastSLM
+    Arbiter -->|云端慢环请求| CloudBridge
+    Arbiter -->|显式记忆指令| ExplicitMemory
 
-    CloudBridge -- "流式 Token 回灌" --> Chunker
-    FastSLM -- "端侧生成 Token" --> Chunker
-    ExplicitMemory -- "增删事实/画像" --> MemoryStore
-    MemoryStore -- "冷启动载入 / 增量同步" --> L3
-    ThreeTier -. "上下文多轮注入" .-> Arbiter
+    CloudBridge -->|流式 Token 回灌| Chunker
+    FastSLM -->|端侧生成 Token| Chunker
+    ExplicitMemory -->|增删事实与画像| MemoryStore
+    MemoryStore -->|冷启动载入与增量同步| L3
+    ThreeTier -.->|上下文多轮注入| Arbiter
 
     %% 打断与后处理
-    Perception -. "开嗓打断信号 (≤80ms)" .-> AudioIO
-    Perception -. "RollbackTokens 回滚 KV 缓存" .-> FastSLM
-    CorePipeline -- "OnTurnCompleted 轮次结束" --> MemoryExtractor
-    MemoryExtractor -- "后台异步提取事实" --> MemoryStore
+    Perception -.->|开嗓打断信号 <=80ms| AudioIO
+    Perception -.->|RollbackTokens 回滚 KV 缓存| FastSLM
+    CorePipeline -->|OnTurnCompleted 轮次结束| MemoryExtractor
+    MemoryExtractor -.->|后台异步提取事实| MemoryStore
 ```
 
 ---
@@ -123,7 +123,7 @@ sequenceDiagram
     Perception->>Perception: VAD 能量检测 + Zipformer 实时转写
     Perception->>Arbiter: 输出识别文本 (Partial 临时 / Final 终态)
 
-    alt 1. 端侧极速快环 (≤150ms: 状态 / 控制 / 设备指令)
+    alt 1. 端侧极速快环 (<=150ms: 状态 / 控制 / 设备指令)
         Arbiter->>Engine: MnnLlmEngine 本地轻量推理 (Prefix KV Cache 复用)
         Engine->>Chunker: 流式输出 Token
         Chunker->>HW: 首句 6 字节 (约 2 汉字) 极速微切句送入 TTS 播报
@@ -133,20 +133,20 @@ sequenceDiagram
         Arbiter->>Engine: CloudBridge 发起 HTTP SSE 流式请求
         Engine-->>Chunker: 逐 Token 流式回灌
         Chunker->>HW: 首句快速微切发声，后续按 21 字节 (约 7 汉字) 平滑断句
-    else 3. 显式口语记忆指令 ("记住我叫小明" / "忘掉咖啡")
+    else 3. 显式口语记忆指令 (如：记住我叫小明 / 忘掉咖啡)
         Arbiter->>Memory: ExplicitMemoryHandler 解析指令并更新画像
         Memory->>Memory: MemoryStore 增量写盘 (memory.json)
-        Memory-->>HW: 直接返回即时口语安抚反馈："好的，我已经记住了"
+        Memory-->>HW: 直接返回即时口语安抚反馈 (例如：好的，我已经记住了)
     end
 
-    Note over User,HW: === 用户播报中途突然开嗓 (Barge-in 全双工打断 ≤80ms) ===
-    User->>HW: 突然开口说话 ("等等，换一首歌")
+    Note over User,HW: === 用户播报中途突然开嗓 (Barge-in 全双工打断 <=80ms) ===
+    User->>HW: 突然开口打断说话 (例如：等等，换一首歌)
     HW->>Perception: 麦克风拾取到用户开嗓信号
-    Perception->>HW: ① 立即掐断扬声器 PCM 输出并清空硬件缓冲区 (≤80ms)
-    Perception->>Chunker: ② Reset 清空当前切片缓冲与待播队列
-    Perception->>Engine: ③ 终止云端 SSE 连接 / 调用 RollbackTokens 回滚 MNN 端侧 KV Cache
-    Perception->>Memory: ④ 截断保留实际已播出的文字内容，记录至 L1 历史对话
-    Perception->>Memory: ⑤ 状态机瞬间切回 LISTENING，无缝进入新一轮识别
+    Perception->>HW: 1. 立即掐断扬声器 PCM 输出并清空硬件缓冲区 (<=80ms)
+    Perception->>Chunker: 2. Reset 清空当前切片缓冲与待播队列
+    Perception->>Engine: 3. 终止云端 SSE 连接 / 调用 RollbackTokens 回滚 MNN 端侧 KV Cache
+    Perception->>Memory: 4. 截断保留实际已播出的文字内容，记录至 L1 历史对话
+    Perception->>Memory: 5. 状态机瞬间切回 LISTENING，无缝进入新一轮识别
 ```
 
 ---
