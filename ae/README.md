@@ -10,54 +10,49 @@
 
 ```mermaid
 flowchart TB
-    subgraph Callers["应用层接入 (Platform Callers & Bindings)"]
+    subgraph Callers["多端应用层 (Platform Applications)"]
         direction LR
-        Android["Android / AAOS (JNI)"]
-        Desktop["Desktop App (CGo)"]
-        Apple["macOS / iOS (Swift)"]
+        Android["Android / AAOS (Mobile/Car)"]
+        Desktop["Desktop App (macOS/Linux)"]
+        Apple["iOS / iPadOS"]
     end
 
-    subgraph UnifiedAPI["统一 C API 接口层 (ae.h / libae)"]
-        AE_API["ae_engine_t (统一引擎句柄)<br/>- 引擎生命周期管理 (初始化 / 启动 / 停止 / 销毁)<br/>- 声学数据推拉 (16kHz 采音输入 / 24kHz 放音输出)<br/>- 对话交互调度与全双工毫秒级打断 (Barge-in)<br/>- 长期记忆持久化与用户画像同步<br/>- 跨语言运行时无缝接入 (CGo / JNI / Swift)"]
-    end
-
-    subgraph AE["AI Audio Engine (ae 引擎内核)"]
+    subgraph AE["AI Audio Engine (ae) 引擎架构"]
         direction TB
 
         subgraph Harness["外层认知协同与持久化组件 (Harness Services)"]
             direction TB
-            Router["ConversationRouter<br/>(端云双环路由 & 对话状态跟踪)"]
-            CloudBridge["CloudBridge<br/>(云端多轮上下文组装 & SSE 流式代理)"]
-            MemoryStore["MemoryStore<br/>(事实库 / 用户画像 Profiles 持久化落盘)"]
-            MemoryExtractor["MemoryExtractor<br/>(独立后台线程 / 异步画像特征沉淀)"]
-            ExplicitMemory["ExplicitMemoryHandler<br/>(显式口语指令拦截: 记住我.../忘掉...)"]
+            Router["对话状态与双环路由器<br/>(ConversationRouter)"]
+            CloudBridge["云端多轮认知流代理<br/>(CloudBridge)"]
+            MemoryStore["长期记忆与画像存储<br/>(MemoryStore)"]
+            MemoryExtractor["异步长程记忆抽取器<br/>(MemoryExtractor)"]
+            ExplicitMemory["显式记忆指令处理器<br/>(ExplicitMemoryHandler)"]
             
-            Platform["平台抽象接口 (ae/include/platform/)<br/>IFileSystem (文件系统) / IHttpClient (流式网络) / IAudioDevice (音频设备)"]
-            MemoryStore -.->|持久化 I/O| Platform
+            Platform["系统能力抽象 (Platform Abstractions)<br/>文件系统 (IFileSystem) / 网络通信 (IHttpClient) / 音频设备 (IAudioDevice)"]
+            MemoryStore -.->|持久化落盘| Platform
             CloudBridge -.->|流式 HTTP| Platform
         end
 
         subgraph Core["内层实时声学与计算管道 (Core Real-time Pipeline)"]
-            AudioAgentPipeline["AudioAgentPipeline (全双工实时计算中枢)<br/>- 全双工状态机驱动 (空闲 / 倾听 / 思考 / 播报)<br/>- 声学前端感知 (VAD 能量开嗓判决 + 流式 ASR 转写)<br/>- 端侧极速大脑 (本地意图仲裁 + 端侧 SLM 推理 + 前缀 KV 复用)<br/>- 流式发声合成 (非对称微切句 6B/21B + 统一神经 TTS 合成)<br/>- 全双工即时打断 (毫秒级放音掐断 <=80ms + KV 缓存回滚)<br/>- 三级认知记忆 (活跃对话轮次 + 闲暇语义归纳 + 事实检索)"]
+            CorePipeline["全双工实时计算中枢 (Core Audio Pipeline)<br/>- 全双工状态机驱动 (空闲 / 倾听 / 思考 / 播报)<br/>- 声学前端感知 (VAD 能量开嗓判决 + 流式 ASR 转写)<br/>- 端侧极速大脑 (本地意图仲裁 + 端侧小模型推理 + 前缀 KV 复用)<br/>- 流式发声合成 (非对称微切句 + 统一神经 TTS 合成)<br/>- 全双工即时打断 (毫秒级放音掐断 <=80ms + KV 缓存回滚)<br/>- 三级认知记忆 (活跃对话轮次 + 闲暇语义归纳 + 事实检索)"]
         end
+
+        %% 核心协作流转
+        Router -->|显式记忆指令| ExplicitMemory
+        ExplicitMemory -->|增删事实与画像| MemoryStore
+        MemoryStore -.->|冷启动载入 / 实时同步| CorePipeline
+
+        Router -->|云端慢环推理请求| CloudBridge
+        CloudBridge -->|流式 Token 实时回灌| CorePipeline
+
+        Router -->|端侧极速快环调度| CorePipeline
+
+        CorePipeline -->|对话轮次结束| MemoryExtractor
+        MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
     end
 
-    Callers --> UnifiedAPI
-    UnifiedAPI --> Router
-    UnifiedAPI --> AudioAgentPipeline
-
-    %% 核心协作流转
-    Router -->|显式记忆指令| ExplicitMemory
-    ExplicitMemory -->|增删事实与画像| MemoryStore
-    MemoryStore -.->|冷启动载入 / 实时同步| AudioAgentPipeline
-
-    Router -->|云端慢环请求| CloudBridge
-    CloudBridge -->|SSE Token 流式回灌| AudioAgentPipeline
-
-    Router -->|端侧极速快环| AudioAgentPipeline
-
-    AudioAgentPipeline -->|对话轮次结束| MemoryExtractor
-    MemoryExtractor -.->|后台异步沉淀事实| MemoryStore
+    Callers -->|文本查询投递 / 交互调度 / 状态监听| Router
+    Callers -->|音频流采推 / 播拉 / 全双工即时打断| CorePipeline
 ```
 
 ---
