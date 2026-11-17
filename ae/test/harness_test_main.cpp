@@ -511,10 +511,10 @@ void TestCharacterRegistryAndSoulEngine() {
     ASSERT_TRUE(fs::exists(chars_dir));
 
     size_t loaded = registry.DiscoverAndLoad(chars_dir);
-    ASSERT_TRUE(loaded >= 2);
+    ASSERT_TRUE(loaded >= 3);
     ASSERT_TRUE(registry.HasCharacter("baymax"));
     ASSERT_TRUE(registry.HasCharacter("whale"));
-
+    ASSERT_TRUE(registry.HasCharacter("girlfriend"));
     CharacterManifest baymax;
     bool found = registry.GetCharacter("baymax", baymax);
     ASSERT_TRUE(found);
@@ -534,6 +534,9 @@ void TestCharacterRegistryAndSoulEngine() {
 
     std::string match3 = registry.MatchTrigger("切到大肥鱼");
     ASSERT_EQ(match3, "whale");
+
+    std::string match_gf = registry.MatchTrigger("切换女友模式");
+    ASSERT_EQ(match_gf, "girlfriend");
 
     // 3. 端侧 3B 小模型专属交互协议与微规则测试
     // 3.1 情绪扫描协议 (用户表达疲惫/难过)

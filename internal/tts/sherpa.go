@@ -28,6 +28,7 @@ type SherpaOnnxSynthesizer struct {
 var DefaultSpeakerMap = map[string]int{
 	"whale":       66, // 大肥鱼: 灵动少女音
 	"companion":   10, // 知心伴侣: 温柔女声
+	"girlfriend":  66, // 贴心女友: 甜美女声
 	"jarvis":      0,  // 高效幕僚: 沉稳干练男声
 	"roaster":     3,  // 毒舌损友: 活力男声
 	"Ting-Ting":   66, // 兼容旧配置默认值
@@ -42,6 +43,7 @@ var DefaultSpeakerMap = map[string]int{
 var KokoroSpeakerMap = map[string]int{
 	"whale":       45, // 大肥鱼: zf_xiaobei 灵动少女音
 	"companion":   47, // 知心伴侣: zf_xiaoxiao 温柔知心女声
+	"girlfriend":  46, // 贴心女友: zf_xiaoni 甜美女声
 	"jarvis":      50, // 高效幕僚: zm_yunxi 沉稳干练男声
 	"roaster":     49, // 毒舌损友: zm_yunjian 活力男声
 	"sweet":       46, // zf_xiaoni: 甜美女声

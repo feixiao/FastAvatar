@@ -51,8 +51,19 @@ func TestOralPersonaSwitch(t *testing.T) {
 	if !intercepted || newSlot.ID != "roaster" {
 		t.Fatalf("expected roaster switch, got %v, %v", intercepted, newSlot)
 	}
+	// 3. 口语切换为女友
+	intercepted, confirm, newSlot = mgr.TryInterceptPersonaSwitch("切换到女友模式")
+	if !intercepted || newSlot.ID != "girlfriend" {
+		t.Fatalf("expected girlfriend switch, got %v, %v", intercepted, newSlot)
+	}
 
-	// 3. 普通对话不拦截
+	// 4. 口语切换为大白
+	intercepted, confirm, newSlot = mgr.TryInterceptPersonaSwitch("切换成大白")
+	if !intercepted || newSlot.ID != "baymax" {
+		t.Fatalf("expected baymax switch, got %v, %v", intercepted, newSlot)
+	}
+
+	// 5. 普通对话不拦截
 	intercepted, _, _ = mgr.TryInterceptPersonaSwitch("今天的工作好忙啊")
 	if intercepted {
 		t.Fatalf("expected normal conversation not to be intercepted")

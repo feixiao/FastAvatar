@@ -1,0 +1,11 @@
+{
+  "character_id": "girlfriend",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "waving": "[ACTION:waving]",
+    "happy": "[ACTION:jumping]",
+    "hug": "[ACTION:celebrate]",
+    "comfort": "[ACTION:review]",
+    "sleep": "[ACTION:sleep]"
+  }
+}

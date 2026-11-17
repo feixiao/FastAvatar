@@ -458,7 +458,9 @@ ArbitrationResult IntentArbiter::Arbitrate(
                 target = "jarvis";
             } else if (q.find("军师") != std::string_view::npos || q.find("恋爱") != std::string_view::npos || q.find("情感") != std::string_view::npos) {
                 target = "goutoujunshi";
-            } else if (q.find("小龙虾") != std::string_view::npos || q.find("女友") != std::string_view::npos) {
+            } else if (q.find("女友") != std::string_view::npos || q.find("女朋友") != std::string_view::npos) {
+                target = "girlfriend";
+            } else if (q.find("小龙虾") != std::string_view::npos) {
                 target = "serenechat";
             } else if (q.find("大白") != std::string_view::npos || q.find("baymax") != std::string_view::npos) {
                 target = "baymax";
