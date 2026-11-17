@@ -37,6 +37,11 @@ var DefaultSpeakerMap = map[string]int{
 	"Eddy":        3,
 	"Reed":        0,
 	"Shelley":     10,
+	"sweet":       66,
+	"46":          66, // 兼容 Kokoro 甜美女声 ID 46 映射到 AISHELL-3 甜美女声 66
+	"45":          66, // 兼容 Kokoro 灵动女声 ID 45 映射到 AISHELL-3 女声 66
+	"47":          68, // 兼容 Kokoro 温柔女声 ID 47 映射到 AISHELL-3 女声 68
+	"48":          80, // 兼容 Kokoro 柔美女声 ID 48 映射到 AISHELL-3 女声 80
 }
 
 // KokoroSpeakerMap maps persona IDs or voice aliases to Kokoro multi-lang speaker IDs.
@@ -152,11 +157,12 @@ func (s *SherpaOnnxSynthesizer) SetVoice(voice string) {
 		return
 	}
 
-	if id, err := strconv.Atoi(voice); err == nil {
+	// 优先按角色 ID / 别名查找映射 (避免 Kokoro 音色 ID 如 "46" 被误当作 AISHELL-3 说话人编号)
+	if id, ok := DefaultSpeakerMap[voice]; ok {
 		s.speakerID = id
 		return
 	}
-	if id, ok := DefaultSpeakerMap[voice]; ok {
+	if id, err := strconv.Atoi(voice); err == nil {
 		s.speakerID = id
 		return
 	}

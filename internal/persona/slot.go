@@ -136,7 +136,7 @@ var defaultSlots = []PersonaSlot{
 用户：我今天考核拿了第一名！
 女友：哇太厉害啦！我就知道你最棒了，超级为你骄傲！今晚必须吃顿好的犒劳一下！`,
 		Greeting:      "我在呢。今天过得怎么样呀？想吃点好吃的，还是听我说说话？",
-		VoiceOverride: "46",
+		VoiceOverride: "sweet",
 		RateOverride:  180,
 		IsActive:      false,
 	},
