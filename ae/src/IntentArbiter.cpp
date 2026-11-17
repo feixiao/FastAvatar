@@ -456,6 +456,12 @@ ArbitrationResult IntentArbiter::Arbitrate(
                 target = "roaster";
             } else if (q.find("幕僚") != std::string_view::npos || q.find("助理") != std::string_view::npos || q.find("顾问") != std::string_view::npos || q.find("效率") != std::string_view::npos) {
                 target = "jarvis";
+            } else if (q.find("军师") != std::string_view::npos || q.find("恋爱") != std::string_view::npos || q.find("情感") != std::string_view::npos) {
+                target = "goutoujunshi";
+            } else if (q.find("小龙虾") != std::string_view::npos || q.find("女友") != std::string_view::npos) {
+                target = "serenechat";
+            } else if (q.find("大白") != std::string_view::npos || q.find("baymax") != std::string_view::npos) {
+                target = "baymax";
             }
             res.status = ArbiterStatus::MATCHED;
             res.domain = ArbiterDomain::PERSONA_SWITCH;

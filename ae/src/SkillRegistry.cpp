@@ -295,8 +295,8 @@ std::string SkillRegistry::ExtractSkillAdvice(
                 return "【微锦囊】：由模糊试探转为具体时间地点，理由日常化，留出退路。";
             } else if (query.find("夸") != std::string::npos || query.find("好感") != std::string::npos || query.find("破冰") != std::string::npos) {
                 return "【微锦囊】：夸具体审美或细节，不夸泛泛长相，带幽默互动。";
-            } else if (query.find("分手") != std::string::npos || query.find("内耗") != std::string::npos || query.find("纠结") != std::string::npos) {
-                return "【微锦囊】：看对方真实投入而非口头承诺，不把得到某人当唯一胜利。";
+            } else if (query.find("分手") != std::string::npos || query.find("内耗") != std::string::npos || query.find("纠结") != std::string::npos || query.find("情感问题") != std::string::npos || query.find("感情问题") != std::string::npos) {
+                return "【微锦囊】：先接纳情绪，梳理真实诉求与边界，不把得到某人当唯一胜利。";
             }
         }
         return "";

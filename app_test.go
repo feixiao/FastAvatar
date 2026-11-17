@@ -154,6 +154,7 @@ func TestApp_FastPathMemoryWorksWithoutLLM(t *testing.T) {
 }
 
 func TestApp_CloudConsentAndEngineStatus(t *testing.T) {
+	t.Setenv("AVATAR_CONFIG_PATH", t.TempDir()+"/config.json")
 	app := NewApp()
 
 	// 默认状态：纯离线模式
@@ -197,6 +198,7 @@ func TestApp_CloudConsentAndEngineStatus(t *testing.T) {
 }
 
 func TestApp_CloudRoutingAndLogging(t *testing.T) {
+	t.Setenv("AVATAR_CONFIG_PATH", t.TempDir()+"/config.json")
 	tokenSvc := server.NewTokenService(server.TokenConfig{
 		SecretKey: "secretsecretsecret123456789012345",
 	})

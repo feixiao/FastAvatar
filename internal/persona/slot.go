@@ -324,6 +324,12 @@ func (m *Manager) TryInterceptPersonaSwitch(query string) (intercepted bool, con
 		targetID = "companion"
 	} else if strings.Contains(target, "毒舌") || strings.Contains(target, "损友") || strings.Contains(target, "吐槽") {
 		targetID = "roaster"
+	} else if strings.Contains(target, "军师") || strings.Contains(target, "恋爱") || strings.Contains(target, "情感") {
+		targetID = "goutoujunshi"
+	} else if strings.Contains(target, "小龙虾") || strings.Contains(target, "女友") {
+		targetID = "serenechat"
+	} else if strings.Contains(target, "大白") || strings.Contains(target, "baymax") {
+		targetID = "baymax"
 	}
 
 	if targetID != "" {
