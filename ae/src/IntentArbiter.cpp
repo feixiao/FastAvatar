@@ -122,7 +122,7 @@ static constexpr std::string_view s_memory_prefixes[] = {
 };
 
 static constexpr std::string_view s_persona_prefixes[] = {
-    "切换成", "切换为", "变成", "换成", "切换到"
+    "切换成", "切换为", "切换到", "切换", "变成", "变回", "换成", "换到", "切到", "切成", "开启", "进入", "期待", "体验", "呼叫", "我要", "来个"
 };
 
 /**
@@ -446,6 +446,21 @@ ArbitrationResult IntentArbiter::Arbitrate(
         }
     }
 
+    // 3.0 直接命中独立人设触发词 (如 "女友模式", "期待女友模式", "做我女朋友", "扮演女友")
+    if (q.find("做我女朋友") != std::string_view::npos || q.find("做我女友") != std::string_view::npos ||
+        q.find("扮演女友") != std::string_view::npos || q.find("女友模式") != std::string_view::npos ||
+        q.find("女朋友模式") != std::string_view::npos || q.find("期待女友") != std::string_view::npos ||
+        q.find("进入女友") != std::string_view::npos || q.find("体验女友") != std::string_view::npos ||
+        q.find("当女朋友") != std::string_view::npos || q.find("当我女朋友") != std::string_view::npos) {
+        res.status = ArbiterStatus::MATCHED;
+        res.domain = ArbiterDomain::PERSONA_SWITCH;
+        res.intent = "persona.switch";
+        res.action = "switch";
+        res.slots["persona"] = "girlfriend";
+        res.confidence = 1.0f;
+        res.payload_json = R"({"domain":"PERSONA_SWITCH","intent":"persona.switch","persona":"girlfriend"})";
+        return res;
+    }
     // 3. 伴侣人设切换指令前缀
     for (const auto& pre : s_persona_prefixes) {
         if (q.find(pre) == 0) {

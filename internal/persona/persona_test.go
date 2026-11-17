@@ -51,12 +51,13 @@ func TestOralPersonaSwitch(t *testing.T) {
 	if !intercepted || newSlot.ID != "roaster" {
 		t.Fatalf("expected roaster switch, got %v, %v", intercepted, newSlot)
 	}
-	// 3. 口语切换为女友
-	intercepted, confirm, newSlot = mgr.TryInterceptPersonaSwitch("切换到女友模式")
-	if !intercepted || newSlot.ID != "girlfriend" {
-		t.Fatalf("expected girlfriend switch, got %v, %v", intercepted, newSlot)
+	// 3. 口语切换为女友 (包含多种口语变体)
+	for _, phrase := range []string{"切换到女友模式", "期待女友模式", "开启女友模式", "做我女朋友", "进入女友模式"} {
+		intercepted, confirm, newSlot = mgr.TryInterceptPersonaSwitch(phrase)
+		if !intercepted || newSlot.ID != "girlfriend" {
+			t.Fatalf("expected girlfriend switch for %q, got %v, %v", phrase, intercepted, newSlot)
+		}
 	}
-
 	// 4. 口语切换为大白
 	intercepted, confirm, newSlot = mgr.TryInterceptPersonaSwitch("切换成大白")
 	if !intercepted || newSlot.ID != "baymax" {

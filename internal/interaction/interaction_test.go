@@ -98,6 +98,42 @@ func TestFastPathPersonaSwitch(t *testing.T) {
 	}
 }
 
+func TestFastPathGirlfriendSwitch(t *testing.T) {
+	tmpDir := t.TempDir()
+	vault, _ := memory.NewVault(filepath.Join(tmpDir, "mem.json"))
+	personaMgr, _ := persona.NewManager(filepath.Join(tmpDir, "per.json"))
+	mockTTS := &testTrackingSynth{}
+
+	coord := orchestrator.NewCoordinator("test-sess")
+	fp := NewFastPathHandler(vault, personaMgr)
+	player := NewSpeechPlayer(mockTTS)
+	runner := &mockTaskRunner{}
+
+	manager := NewManager(coord, fp, player, runner)
+
+	input := orchestrator.UserInput{
+		InputType: orchestrator.InputTypeText,
+		Text:      "期待女友模式",
+		Stability: orchestrator.StabilityFinal,
+	}
+
+	turnID, err := manager.Submit(context.Background(), input)
+	if err != nil {
+		t.Fatalf("Submit error: %v", err)
+	}
+	if turnID == "" {
+		t.Fatal("expected non-empty turn ID")
+	}
+
+	if runner.called {
+		t.Fatal("expected fast path to intercept '期待女友模式' without calling TaskRunner")
+	}
+
+	if personaMgr.GetActiveSlot().ID != "girlfriend" {
+		t.Fatalf("expected active persona girlfriend, got %s", personaMgr.GetActiveSlot().ID)
+	}
+}
+
 func TestNormalInputDelegatesToTaskRunner(t *testing.T) {
 	tmpDir := t.TempDir()
 	vault, _ := memory.NewVault(filepath.Join(tmpDir, "mem.json"))

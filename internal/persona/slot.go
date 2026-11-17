@@ -221,18 +221,23 @@ func (m *Manager) Load() error {
 		loaded.Slots = defaultSlots
 		loaded.ActiveSlotID = "whale"
 	} else {
-		hasWhale := false
+		existingMap := make(map[string]bool)
 		for _, s := range loaded.Slots {
-			if s.ID == "whale" {
-				hasWhale = true
-				break
+			existingMap[s.ID] = true
+		}
+		needSave := false
+		for _, def := range defaultSlots {
+			if !existingMap[def.ID] {
+				loaded.Slots = append(loaded.Slots, def)
+				existingMap[def.ID] = true
+				needSave = true
 			}
 		}
-		if !hasWhale {
-			loaded.Slots = append([]PersonaSlot{defaultSlots[0]}, loaded.Slots...)
-			if loaded.ActiveSlotID == "" {
-				loaded.ActiveSlotID = "whale"
-			}
+		if loaded.ActiveSlotID == "" {
+			loaded.ActiveSlotID = "whale"
+			needSave = true
+		}
+		if needSave {
 			_ = m.saveUnsafe()
 		}
 	}
@@ -321,47 +326,59 @@ func (m *Manager) RotateSlot() PersonaSlot {
 func (m *Manager) TryInterceptPersonaSwitch(query string) (intercepted bool, confirmation string, newSlot PersonaSlot) {
 	q := strings.TrimSpace(query)
 
-	prefixes := []string{"切换成", "切换到", "切换为", "变成", "变回", "切到", "换成", "换到", "开启"}
-	matchedPrefix := ""
-	for _, p := range prefixes {
-		if strings.HasPrefix(q, p) {
-			matchedPrefix = p
-			break
-		}
-	}
-
-	if matchedPrefix == "" {
-		return false, "", PersonaSlot{}
-	}
-
-	target := strings.TrimSpace(strings.TrimPrefix(q, matchedPrefix))
-	target = strings.TrimSuffix(target, "模式")
-	target = strings.TrimSuffix(target, "人格")
-	target = strings.TrimSpace(target)
-
-	targetID := ""
-	if strings.Contains(target, "幕僚") || strings.Contains(target, "助理") || strings.Contains(target, "工作") || strings.Contains(target, "效率") || strings.Contains(target, "jarvis") {
-		targetID = "jarvis"
-	} else if strings.Contains(target, "伴侣") || strings.Contains(target, "知心") || strings.Contains(target, "温柔") || strings.Contains(target, "朋友") {
-		targetID = "companion"
-	} else if strings.Contains(target, "毒舌") || strings.Contains(target, "损友") || strings.Contains(target, "吐槽") {
-		targetID = "roaster"
-	} else if strings.Contains(target, "军师") || strings.Contains(target, "恋爱") || strings.Contains(target, "情感") {
-		targetID = "goutoujunshi"
-	} else if strings.Contains(target, "女友") || strings.Contains(target, "女朋友") || strings.Contains(target, "小龙虾") {
+	var targetID string
+	if strings.Contains(q, "做我女朋友") || strings.Contains(q, "做我女友") || strings.Contains(q, "扮演女友") ||
+		strings.Contains(q, "女友模式") || strings.Contains(q, "女朋友模式") || strings.Contains(q, "期待女友") ||
+		strings.Contains(q, "进入女友") || strings.Contains(q, "体验女友") || strings.Contains(q, "当女朋友") || strings.Contains(q, "当我女朋友") {
 		targetID = "girlfriend"
-	} else if strings.Contains(target, "大白") || strings.Contains(target, "baymax") {
-		targetID = "baymax"
+	} else {
+		prefixes := []string{
+			"切换成", "切换到", "切换为", "切换", "变成", "变回", "切到", "切成", "换成", "换到",
+			"开启", "进入", "期待", "体验", "呼叫", "我要", "来个",
+		}
+		matchedPrefix := ""
+		for _, p := range prefixes {
+			if strings.HasPrefix(q, p) {
+				matchedPrefix = p
+				break
+			}
+		}
+
+		if matchedPrefix == "" {
+			return false, "", PersonaSlot{}
+		}
+
+		target := strings.TrimSpace(strings.TrimPrefix(q, matchedPrefix))
+		target = strings.TrimSuffix(target, "模式")
+		target = strings.TrimSuffix(target, "人格")
+		target = strings.TrimSpace(target)
+
+		if strings.Contains(target, "幕僚") || strings.Contains(target, "助理") || strings.Contains(target, "工作") || strings.Contains(target, "效率") || strings.Contains(target, "jarvis") {
+			targetID = "jarvis"
+		} else if strings.Contains(target, "伴侣") || strings.Contains(target, "知心") || strings.Contains(target, "温柔") || strings.Contains(target, "朋友") {
+			targetID = "companion"
+		} else if strings.Contains(target, "毒舌") || strings.Contains(target, "损友") || strings.Contains(target, "吐槽") {
+			targetID = "roaster"
+		} else if strings.Contains(target, "军师") || strings.Contains(target, "恋爱") || strings.Contains(target, "情感") {
+			targetID = "goutoujunshi"
+		} else if strings.Contains(target, "女友") || strings.Contains(target, "女朋友") || strings.Contains(target, "小龙虾") {
+			targetID = "girlfriend"
+		} else if strings.Contains(target, "大白") || strings.Contains(target, "baymax") {
+			targetID = "baymax"
+		}
 	}
 
 	if targetID != "" {
 		m.SetAutoSchedule(false)
 		slot, err := m.SetActiveSlot(targetID)
 		if err == nil {
-			return true, fmt.Sprintf("好，已为你切换到%s模式。", slot.Name), slot
+			confirm := fmt.Sprintf("好，已为你切换到%s模式。", slot.Name)
+			if slot.Greeting != "" {
+				confirm = fmt.Sprintf("好，已为你切换到%s模式。%s", slot.Name, slot.Greeting)
+			}
+			return true, confirm, slot
 		}
 	}
-
 	return false, "", PersonaSlot{}
 }
 
