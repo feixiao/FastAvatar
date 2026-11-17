@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 )
 
@@ -63,12 +64,20 @@ func (m *MacSaySynthesizer) GetRate() int {
 }
 
 func (m *MacSaySynthesizer) Speak(ctx context.Context, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	text = NormalizeForSpeech(text)
+	if text == "" {
+		return nil
+	}
+
 	m.mu.Lock()
 	if runtime.GOOS != "darwin" {
 		m.mu.Unlock()
 		return fmt.Errorf("mac_say only available on macOS")
 	}
-
 	args := []string{}
 	if m.Voice != "" {
 		args = append(args, "-v", m.Voice)

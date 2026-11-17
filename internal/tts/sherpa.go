@@ -194,6 +194,10 @@ func (s *SherpaOnnxSynthesizer) Speak(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
+	text = NormalizeForSpeech(text)
+	if text == "" {
+		return nil
+	}
 
 	s.mu.Lock()
 	var args []string
@@ -208,6 +212,11 @@ func (s *SherpaOnnxSynthesizer) Speak(ctx context.Context, text string) error {
 		lexiconFile := filepath.Join(s.modelDir, "lexicon-zh.txt")
 		if _, err := os.Stat(lexiconFile); os.IsNotExist(err) {
 			lexiconFile = filepath.Join(s.modelDir, "lexicon.txt")
+		} else {
+			enLex := filepath.Join(s.modelDir, "lexicon-us-en.txt")
+			if _, err := os.Stat(enLex); err == nil {
+				lexiconFile = fmt.Sprintf("%s,%s", lexiconFile, enLex)
+			}
 		}
 
 		args = []string{
@@ -218,6 +227,16 @@ func (s *SherpaOnnxSynthesizer) Speak(ctx context.Context, text string) error {
 			fmt.Sprintf("--sid=%d", s.speakerID),
 			fmt.Sprintf("--speed=%.2f", s.speed),
 			fmt.Sprintf("--num-threads=%d", s.threads),
+		}
+		var fsts []string
+		for _, fstName := range []string{"number-zh.fst", "date-zh.fst", "phone-zh.fst"} {
+			fstPath := filepath.Join(s.modelDir, fstName)
+			if _, err := os.Stat(fstPath); err == nil {
+				fsts = append(fsts, fstPath)
+			}
+		}
+		if len(fsts) > 0 {
+			args = append(args, fmt.Sprintf("--tts-rule-fsts=%s", strings.Join(fsts, ",")))
 		}
 	} else {
 		modelFile := filepath.Join(s.modelDir, "vits-aishell3.int8.onnx")
