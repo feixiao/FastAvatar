@@ -1306,6 +1306,86 @@ static void TestCloudCognitiveStreamSuite() {
     LogPass("Cloud Cognitive Stream Slow Loop B passed all verifications.");
 }
 
+// Cloud turn outcome semantics: ΔV baseline captured at turn start; transport failure != barge-in.
+class AffectStubPerceptionEngine : public SimulatedPerceptionEngine {
+public:
+    void SetValence(float v) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        affect_.valence = v;
+    }
+    AffectiveState GetLastAffectiveState() const override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return affect_;
+    }
+private:
+    mutable std::mutex mtx_;
+    AffectiveState affect_;
+};
+
+static void TestCloudTurnOutcomeSemantics() {
+    LogTest("Cloud Turn Outcome: affect_start baseline, FailCloudTurn vs AbortCloudTurn");
+
+    auto perception = std::make_shared<AffectStubPerceptionEngine>();
+    auto llm = std::make_shared<SimulatedLlmEngine>();
+    auto tts = std::make_shared<SimulatedTtsEngine>();
+
+    struct Outcome { bool interrupted; float v_start; float v_end; };
+    std::vector<Outcome> outcomes;
+    int turn_completed = 0;
+    int barge_ins = 0;
+
+    PipelineObserver observer;
+    observer.on_turn_completed = [&](const std::string&, const std::string&, bool) { ++turn_completed; };
+    observer.on_turn_completed_affective = [&](const std::string&, const std::string&, bool interrupted,
+                                               const AffectiveState& start, const AffectiveState& end) {
+        outcomes.push_back({interrupted, start.valence, end.valence});
+    };
+    observer.on_barge_in = [&](const std::string&) { ++barge_ins; };
+
+    AudioAgentPipeline pipeline(perception, llm, tts, observer);
+    pipeline.Start();
+
+    // 1. Completed turn: ΔV = end - start, not end - 0
+    perception->SetValence(-0.5f);
+    pipeline.StartCloudTurn("我今天好难过");
+    pipeline.PushCloudToken("抱抱你，我在这里。");
+    perception->SetValence(0.2f);
+    pipeline.FinishCloudTurn();
+    assert(outcomes.size() == 1);
+    assert(!outcomes[0].interrupted);
+    assert(outcomes[0].v_start == -0.5f && outcomes[0].v_end == 0.2f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // let step-1 TTS drain
+
+    // 2. Transport failure before any token: no turn event, no barge-in, back to LISTENING
+    pipeline.StartCloudTurn("网络断了吗");
+    pipeline.FailCloudTurn();
+    assert(pipeline.GetState() == AgentState::LISTENING);
+    assert(turn_completed == 1 && outcomes.size() == 1 && barge_ins == 0);
+
+    // 3. Transport failure mid-stream: history keeps what was sent, still no feedback event
+    pipeline.StartCloudTurn("讲个故事吧");
+    pipeline.PushCloudToken("从前有座山。");
+    pipeline.PushCloudToken("山里");
+    pipeline.FailCloudTurn();
+    assert(turn_completed == 1 && outcomes.size() == 1 && barge_ins == 0);
+    auto turns = pipeline.GetMemory().GetActiveTurns();
+    assert(!turns.empty() && turns.back().user_query == "讲个故事吧");
+    assert(turns.back().assistant_response == "从前有座山。");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // 4. User abort is still a barge-in with the turn-start baseline
+    perception->SetValence(0.1f);
+    pipeline.StartCloudTurn("你别说了");
+    perception->SetValence(-0.3f);
+    pipeline.AbortCloudTurn();
+    assert(barge_ins == 1);
+    assert(outcomes.size() == 2 && outcomes[1].interrupted);
+    assert(outcomes[1].v_start == 0.1f && outcomes[1].v_end == -0.3f);
+
+    pipeline.Stop();
+    LogPass("Cloud turn outcome semantics verified.");
+}
+
 // -------------------------------------------------------------
 // Test 18: Pure C-API Cross-Platform Harness
 // -------------------------------------------------------------
@@ -1406,6 +1486,8 @@ void RunCoreTestSuites() {
     TestCrossPlatformAudioIoSuite();
     std::cout << std::endl;
     TestCloudCognitiveStreamSuite();
+    std::cout << std::endl;
+    TestCloudTurnOutcomeSemantics();
     std::cout << std::endl;
     TestCapiCrossPlatformHarnessSuite();
     std::cout << std::endl;

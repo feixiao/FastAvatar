@@ -47,11 +47,14 @@ bool Harness::Init(const HarnessConfig& config) {
     if (pipeline_) {
         pipeline_->InjectFacts(memory_store_->GetAllFacts());
 
-        // 监听 core 运行时间接生成的 L3 事实 (如闲暇归纳 L2->L3)，实时落盘
+        // 监听 core 运行时 L3 新增事实 (含 idle 线程的 L2->L3 归纳)：此处可能运行在 core 线程且持有
+        // ThreeTierMemory 锁，只做内存更新，落盘交给 MemoryExtractor 后台线程
         pipeline_->SetOnFactAdded([this](const audio_agent::MemoryFact& fact) {
             if (memory_store_) {
                 memory_store_->AddFact(fact.fact_text, fact.created_at_ms);
-                memory_store_->Save();
+            }
+            if (memory_extractor_) {
+                memory_extractor_->RequestSave();
             }
         });
     }
@@ -122,22 +125,22 @@ bool Harness::Init(const HarnessConfig& config) {
             user_on_turn_completed(user_query, assistant_response, was_interrupted);
         }
     };
-        auto user_on_turn_completed_aff = obs.on_turn_completed_affective;
-        obs.on_turn_completed_affective = [this, user_on_turn_completed_aff](
-            const std::string& user_query,
-            const std::string& assistant_response,
-            bool was_interrupted,
-            const audio_agent::AffectiveState& affect
-        ) {
-            if (evolution_worker_) {
-                audio_agent::AffectiveState start_aff;
-                std::string active_skill = skill_registry_ ? skill_registry_->MatchTrigger(user_query) : "";
-                evolution_worker_->EnqueueTurn(user_query, assistant_response, was_interrupted, start_aff, affect, active_skill);
-            }
-            if (user_on_turn_completed_aff) {
-                user_on_turn_completed_aff(user_query, assistant_response, was_interrupted, affect);
-            }
-        };
+    auto user_on_turn_completed_aff = obs.on_turn_completed_affective;
+    obs.on_turn_completed_affective = [this, user_on_turn_completed_aff](
+        const std::string& user_query,
+        const std::string& assistant_response,
+        bool was_interrupted,
+        const audio_agent::AffectiveState& affect_start,
+        const audio_agent::AffectiveState& affect_end
+    ) {
+        if (evolution_worker_) {
+            std::string active_skill = skill_registry_ ? skill_registry_->MatchTrigger(user_query) : "";
+            evolution_worker_->EnqueueTurn(user_query, assistant_response, was_interrupted, affect_start, affect_end, active_skill);
+        }
+        if (user_on_turn_completed_aff) {
+            user_on_turn_completed_aff(user_query, assistant_response, was_interrupted, affect_start, affect_end);
+        }
+    };
 
     pipeline_->SetObserver(obs);
 

@@ -172,6 +172,8 @@ bool MemoryStore::Load(const std::string& custom_path) {
 bool MemoryStore::Save(const std::string& custom_path) {
     if (!fs_) return false;
     std::string path = custom_path.empty() ? (fs_->GetAppDataDir() + "/" + filename_) : custom_path;
+    // 快照与写盘在同一把锁内：多个写者按序落盘，后写者的快照一定不旧于先写者
+    std::lock_guard<std::mutex> save_lock(save_mtx_);
     std::string json_data = ToJson();
     return fs_->WriteFile(path, json_data);
 }

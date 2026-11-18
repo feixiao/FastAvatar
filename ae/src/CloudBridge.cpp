@@ -136,16 +136,17 @@ bool CloudBridge::ExecuteCloudTurnAsync(
                 }
                 is_active_.store(false, std::memory_order_release);
             },
-            [this](const std::string& error) {
+            [this](const std::string& /*error*/) {
                 if (is_active_.load(std::memory_order_acquire)) {
-                    pipeline_->AbortCloudTurn();
+                    pipeline_->FailCloudTurn();
                 }
                 is_active_.store(false, std::memory_order_release);
             }
         );
 
+        // 传输失败不是用户打断：不能走 AbortCloudTurn/TriggerBargeIn，否则会给技能计负反馈
         if (!ok && is_active_.load(std::memory_order_acquire)) {
-            pipeline_->AbortCloudTurn();
+            pipeline_->FailCloudTurn();
             is_active_.store(false, std::memory_order_release);
         }
     });

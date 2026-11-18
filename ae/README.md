@@ -230,7 +230,7 @@ flowchart LR
 
 ### 第二部分：外层认知协同与持久化服务 (Harness Services) 展开说明
 
-> **开发者指南**：以 Harness 开发者第一视角深度剖析设计哲学、生命周期装配、端云双环决策树与平台依赖倒置，请查阅：**[AI Audio Engine (ae) Harness 开发者架构指南 (docs/harness-architecture.md)](docs/harness-architecture.md)**。
+> **Harness 设计文档**：组件所有权、线程模型、生命周期不变量、路由、持久化、失败语义与已知缺陷（以源码为准），见 **[docs/harness-architecture.md](docs/harness-architecture.md)**。
 
 #### 3.6 对话状态与双环路由器 ([ConversationRouter.hpp](include/ConversationRouter.hpp))
 - **多轮对话状态跟踪 (DST)**：维护上下文领域、槽位与当前会话执行状态，避免简单的一问一答式割裂。
@@ -302,7 +302,7 @@ flowchart LR
 | [ae/include/SkillRegistry.hpp](include/SkillRegistry.hpp) | 渐进式技能注册表与防劣化策展器 (`SkillCurator`) | [ae/src/SkillRegistry.cpp](src/SkillRegistry.cpp) |
 | [ae/include/EvolutionWorker.hpp](include/EvolutionWorker.hpp) | 异步自进化守护线程（技能蒸馏与画像提炼） | [ae/src/EvolutionWorker.cpp](src/EvolutionWorker.cpp) |
 | [ae/docs/self-evolving-emotion-architecture.md](docs/self-evolving-emotion-architecture.md) | Hermes 对齐自进化与流式情绪感知系统架构规范 | 设计规范文档 |
-| [ae/docs/harness-architecture.md](docs/harness-architecture.md) | Harness 开发者架构指南与系统解构（生命周期/双环调度/DI） | 核心架构开发指南 |
+| [ae/docs/harness-architecture.md](docs/harness-architecture.md) | Harness 架构设计（所有权 / 线程模型 / 失败语义 / 已知缺陷） | 设计文档 |
 
 ---
 

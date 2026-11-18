@@ -208,9 +208,11 @@ void AudioAgentPipeline::TriggerBargeIn() {
 
         // 第 4 步：记忆回滚与大模型 KV 缓存截断
         std::string spoken_so_far;
+        AffectiveState start_aff;
         {
             std::lock_guard<std::mutex> lock(spoken_mtx_);
             spoken_so_far = spoken_text_accumulator_;
+            start_aff = turn_start_affect_;
         }
         memory_.RollbackLastAssistantTurn(spoken_so_far);
 
@@ -227,8 +229,8 @@ void AudioAgentPipeline::TriggerBargeIn() {
             observer_.on_turn_completed(current_user_query_, spoken_so_far, true);
         }
         if (observer_.on_turn_completed_affective && !current_user_query_.empty()) {
-            AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
-            observer_.on_turn_completed_affective(current_user_query_, spoken_so_far, true, aff);
+            AffectiveState end_aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
+            observer_.on_turn_completed_affective(current_user_query_, spoken_so_far, true, start_aff, end_aff);
         }
 
         // 第 5 步：状态切换回倾听中
@@ -288,6 +290,7 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
         std::lock_guard<std::mutex> lk(spoken_mtx_);
         spoken_text_accumulator_.clear();
         current_user_query_ = user_query;
+        turn_start_affect_ = GetLastAffectiveState();
     }
     cloud_assistant_response_.clear();
 
@@ -340,8 +343,13 @@ void AudioAgentPipeline::FinishCloudTurn() {
             observer_.on_turn_completed(current_user_query_, cloud_assistant_response_, false);
         }
         if (observer_.on_turn_completed_affective) {
-            AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
-            observer_.on_turn_completed_affective(current_user_query_, cloud_assistant_response_, false, aff);
+            AffectiveState start_aff;
+            {
+                std::lock_guard<std::mutex> lk(spoken_mtx_);
+                start_aff = turn_start_affect_;
+            }
+            AffectiveState end_aff = GetLastAffectiveState();
+            observer_.on_turn_completed_affective(current_user_query_, cloud_assistant_response_, false, start_aff, end_aff);
         }
     }
     cloud_chunker_.reset();
@@ -355,6 +363,31 @@ void AudioAgentPipeline::AbortCloudTurn() {
         cloud_chunker_.reset();
     }
     watchdog_.Stop();
+}
+
+void AudioAgentPipeline::FailCloudTurn() {
+    std::lock_guard<std::mutex> lock(cloud_turn_mtx_);
+    if (!cloud_chunker_) return; // 已结束或已被打断
+    watchdog_.Stop();
+    // 丢弃未成句的残余 token；已入队的完整句子继续播报
+    cloud_chunker_->Reset();
+    cloud_chunker_.reset();
+
+    // 历史只记录实际送出的内容；不上报 on_turn_completed，避免把网络故障记为技能负反馈
+    if (!cloud_assistant_response_.empty() && !current_user_query_.empty()) {
+        memory_.AddTurn(current_user_query_, cloud_assistant_response_);
+    }
+
+    if (state_.load(std::memory_order_acquire) == AgentState::THINKING) {
+        bool tts_idle;
+        {
+            std::lock_guard<std::mutex> lk(tts_mtx_);
+            tts_idle = tts_queue_.empty();
+        }
+        if (tts_idle) {
+            SetState(AgentState::LISTENING);
+        }
+    }
 }
 
 bool AudioAgentPipeline::SetPersona(const std::string& persona_id) {
@@ -511,10 +544,12 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
         abort_flag_.store(false, std::memory_order_release);
         SetState(AgentState::THINKING);
 
+        const AffectiveState turn_start_affect = GetLastAffectiveState();
         {
             std::lock_guard<std::mutex> lock(spoken_mtx_);
             spoken_text_accumulator_.clear();
             current_user_query_ = query;
+            turn_start_affect_ = turn_start_affect;
         }
 
         std::string full_assistant_response;
@@ -608,8 +643,8 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
                 observer_.on_turn_completed(query, full_assistant_response, false);
             }
             if (observer_.on_turn_completed_affective) {
-                AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
-                observer_.on_turn_completed_affective(query, full_assistant_response, false, aff);
+                AffectiveState end_aff = GetLastAffectiveState();
+                observer_.on_turn_completed_affective(query, full_assistant_response, false, turn_start_affect, end_aff);
             }
         }
     }

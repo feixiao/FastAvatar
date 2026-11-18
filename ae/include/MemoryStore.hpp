@@ -101,6 +101,7 @@ private:
     std::shared_ptr<IFileSystem> fs_;
     std::string filename_;
     mutable std::mutex mtx_;
+    std::mutex save_mtx_; // 串行化 Save()；顺序 save_mtx_ -> mtx_
 
     std::vector<audio_agent::MemoryFact> facts_;
     std::vector<ProfileItem> profiles_;

@@ -36,7 +36,8 @@ struct PipelineObserver {
     std::function<void(const LlmStats& stats)> on_llm_stats;
     std::function<void(const std::string& persona_id, const std::string& persona_name)> on_persona_switched;
     std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted)> on_turn_completed;
-    std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted, const AffectiveState& affect)> on_turn_completed_affective;
+    // affect_start: perceived at turn start (query dequeued / cloud turn started); affect_end: at completion or barge-in.
+    std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted, const AffectiveState& affect_start, const AffectiveState& affect_end)> on_turn_completed_affective;
 };
 
 /**
@@ -100,7 +101,11 @@ public:
     void StartCloudTurn(const std::string& user_query);
     void PushCloudToken(const std::string& token);
     void FinishCloudTurn();
+    // User/host abort: handled as barge-in (turn reported with was_interrupted=true).
     void AbortCloudTurn();
+    // Transport failure (SSE error / stream returned false): tears down the cloud turn without barge-in
+    // semantics; already-queued sentences keep playing and no turn-completed event is emitted.
+    void FailCloudTurn();
 
     // Voice Companion Persona Management
     CompanionPersonaManager& GetPersonaManager() { return persona_mgr_; }
@@ -229,6 +234,7 @@ private:
     std::mutex spoken_mtx_;
     std::string spoken_text_accumulator_;
     std::string current_user_query_;
+    AffectiveState turn_start_affect_;
 
     // Worker Threads
     std::thread perception_thread_;

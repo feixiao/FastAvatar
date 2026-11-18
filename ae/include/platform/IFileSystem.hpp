@@ -18,7 +18,8 @@ public:
     virtual std::string ReadFile(const std::string& path) = 0;
 
     /**
-     * @brief 写入文件文本内容，成功返回 true
+     * @brief 整体替换文件内容，成功返回 true
+     * 实现必须保证原子替换（读者只会看到旧内容或完整新内容），并允许多线程并发调用。
      */
     virtual bool WriteFile(const std::string& path, const std::string& content) = 0;
 

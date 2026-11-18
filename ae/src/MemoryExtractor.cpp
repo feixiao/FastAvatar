@@ -1,6 +1,7 @@
 #include "MemoryExtractor.hpp"
 
 #include <chrono>
+#include <utility>
 
 namespace avatar_harness {
 
@@ -94,37 +95,53 @@ std::vector<std::pair<std::string, std::string>> MemoryExtractor::ExtractHeurist
     return facts;
 }
 
+void MemoryExtractor::RequestSave() {
+    {
+        std::lock_guard<std::mutex> lock(queue_mtx_);
+        save_requested_ = true;
+    }
+    queue_cv_.notify_one();
+}
+
 void MemoryExtractor::WorkerLoop() {
     while (is_running_.load(std::memory_order_acquire)) {
         TurnData turn;
+        bool has_turn = false;
         {
             std::unique_lock<std::mutex> lock(queue_mtx_);
             queue_cv_.wait(lock, [this]() {
-                return !queue_.empty() || !is_running_.load(std::memory_order_acquire);
+                return !queue_.empty() || save_requested_ || !is_running_.load(std::memory_order_acquire);
             });
             if (!is_running_.load(std::memory_order_acquire)) break;
-            turn = std::move(queue_.front());
-            queue_.pop();
+            if (!queue_.empty()) {
+                turn = std::move(queue_.front());
+                queue_.pop();
+                has_turn = true;
+            }
         }
-
-        // 仅在对话未被打断，或打断前已形成有效用户意图时抽取
-        auto extracted = ExtractHeuristicFacts(turn.user_query);
-        if (extracted.empty()) continue;
 
         bool updated = false;
-        for (const auto& item : extracted) {
-            if (store_) {
-                store_->AddFact(item.second);
-                updated = true;
-            }
-            if (on_fact_extracted_) {
-                audio_agent::MemoryFact mf;
-                mf.fact_text = item.second;
-                mf.created_at_ms = GetCurrentTimeMs();
-                on_fact_extracted_(mf);
+        if (has_turn) {
+            // 仅在对话未被打断，或打断前已形成有效用户意图时抽取
+            for (const auto& item : ExtractHeuristicFacts(turn.user_query)) {
+                if (store_) {
+                    store_->AddFact(item.second);
+                    updated = true;
+                }
+                if (on_fact_extracted_) {
+                    audio_agent::MemoryFact mf;
+                    mf.fact_text = item.second;
+                    mf.created_at_ms = GetCurrentTimeMs();
+                    on_fact_extracted_(mf);
+                }
             }
         }
 
+        // 合并本轮抽取与 RequestSave()（含 on_fact_extracted_ 回流触发的请求），只写一次盘
+        {
+            std::lock_guard<std::mutex> lock(queue_mtx_);
+            updated = std::exchange(save_requested_, false) || updated;
+        }
         if (updated && store_) {
             store_->Save();
         }
