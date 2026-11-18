@@ -187,6 +187,10 @@ void AudioAgentPipeline::SetState(AgentState new_state) {
 void AudioAgentPipeline::TriggerBargeIn() {
     AgentState cur = state_.load(std::memory_order_acquire);
     if (cur == AgentState::THINKING || cur == AgentState::SPEAKING) {
+        if (perception_engine_) {
+            perception_engine_->NotifyBargeIn();
+        }
+
         // 第 1 步：标记原子打断信号
         abort_flag_.store(true, std::memory_order_release);
 
@@ -221,6 +225,10 @@ void AudioAgentPipeline::TriggerBargeIn() {
 
         if (observer_.on_turn_completed && !current_user_query_.empty()) {
             observer_.on_turn_completed(current_user_query_, spoken_so_far, true);
+        }
+        if (observer_.on_turn_completed_affective && !current_user_query_.empty()) {
+            AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
+            observer_.on_turn_completed_affective(current_user_query_, spoken_so_far, true, aff);
         }
 
         // 第 5 步：状态切换回倾听中
@@ -330,6 +338,10 @@ void AudioAgentPipeline::FinishCloudTurn() {
         memory_.AddTurn(current_user_query_, cloud_assistant_response_);
         if (observer_.on_turn_completed) {
             observer_.on_turn_completed(current_user_query_, cloud_assistant_response_, false);
+        }
+        if (observer_.on_turn_completed_affective) {
+            AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
+            observer_.on_turn_completed_affective(current_user_query_, cloud_assistant_response_, false, aff);
         }
     }
     cloud_chunker_.reset();
@@ -594,6 +606,10 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
             memory_.AddTurn(query, full_assistant_response, false);
             if (observer_.on_turn_completed) {
                 observer_.on_turn_completed(query, full_assistant_response, false);
+            }
+            if (observer_.on_turn_completed_affective) {
+                AffectiveState aff = perception_engine_ ? perception_engine_->GetLastAffectiveState() : AffectiveState{};
+                observer_.on_turn_completed_affective(query, full_assistant_response, false, aff);
             }
         }
     }

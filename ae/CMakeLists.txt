@@ -37,11 +37,13 @@ set(AE_SOURCES
     src/AudioAgentPipeline.cpp
     src/MnnLlmEngine.cpp
     src/SherpaOnnxPerceptionEngine.cpp
+    src/EmotionPerceptor.cpp
     src/CompanionPersona.cpp
     src/MemoryStore.cpp
     src/ExplicitMemoryHandler.cpp
     src/CloudBridge.cpp
     src/MemoryExtractor.cpp
+    src/EvolutionWorker.cpp
     src/ConversationRouter.cpp
     src/SkillRegistry.cpp
     src/CharacterRegistry.cpp

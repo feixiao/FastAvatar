@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <chrono>
 
@@ -15,6 +16,8 @@
 #include "ConversationRouter.hpp"
 #include "SkillRegistry.hpp"
 #include "CharacterRegistry.hpp"
+#include "EmotionPerceptor.hpp"
+#include "EvolutionWorker.hpp"
 #include "harness_c_api.h"
 #include "platform/PosixFileSystem.hpp"
 #include "platform/MockHttpClient.hpp"
@@ -609,6 +612,190 @@ void TestCharacterRegistryAndSoulEngine() {
     std::cout << "[PASS] CharacterRegistry & Baymax Soul Engine passed all tests." << std::endl;
 }
 
+void TestEmotionPerceptorAndProsodyFusion() {
+    std::cout << "=== Running Test: EmotionPerceptor & Prosody Fusion ===" << std::endl;
+    audio_agent::EmotionPerceptor perceptor;
+
+    // 1. 模拟平静/中立
+    std::vector<float> quiet_pcm(512, 0.001f);
+    perceptor.ProcessAudioFrame(quiet_pcm.data(), static_cast<int32_t>(quiet_pcm.size()), false);
+    perceptor.UpdateRecognizedText("今天天气怎么样", true);
+    auto aff = perceptor.GetAffectiveState();
+    ASSERT_EQ(aff.mood, audio_agent::MoodTag::NEUTRAL);
+    ASSERT_TRUE(aff.valence >= -0.2f && aff.valence <= 0.2f);
+
+    // 2. 模拟焦躁/愤怒 (高能量 + 抱怨关键词)
+    perceptor.ResetTurn();
+    std::vector<float> loud_pcm(512, 0.45f);
+    for (int i = 0; i < 5; ++i) {
+        perceptor.ProcessAudioFrame(loud_pcm.data(), static_cast<int32_t>(loud_pcm.size()), true);
+    }
+    perceptor.UpdateRecognizedText("烦死了！太慢了！", true);
+    aff = perceptor.GetAffectiveState();
+    ASSERT_TRUE(aff.mood == audio_agent::MoodTag::FRUSTRATED || aff.mood == audio_agent::MoodTag::ANGRY);
+    ASSERT_TRUE(aff.valence < -0.5f);
+    ASSERT_TRUE(aff.arousal > 0.7f);
+
+    // 3. 模拟喜悦/感谢
+    perceptor.ResetTurn();
+    std::vector<float> normal_pcm(512, 0.15f);
+    for (int i = 0; i < 5; ++i) {
+        perceptor.ProcessAudioFrame(normal_pcm.data(), static_cast<int32_t>(normal_pcm.size()), true);
+    }
+    perceptor.UpdateRecognizedText("谢谢你，太棒了哈哈！", true);
+    aff = perceptor.GetAffectiveState();
+    ASSERT_TRUE(aff.mood == audio_agent::MoodTag::HAPPY || aff.mood == audio_agent::MoodTag::EXCITED);
+    ASSERT_TRUE(aff.valence > 0.6f);
+
+    // 4. 模拟连续打断 (Barge-in Behavior)
+    perceptor.ResetTurn();
+    perceptor.RecordBargeIn();
+    perceptor.RecordBargeIn();
+    aff = perceptor.GetAffectiveState();
+    ASSERT_EQ(aff.mood, audio_agent::MoodTag::FRUSTRATED);
+    ASSERT_EQ(aff.consecutive_barge_ins, 2);
+
+    std::cout << "[PASS] EmotionPerceptor & Prosody Fusion passed." << std::endl;
+}
+
+void TestSkillDynamicPatchAndCuratorRollback() {
+    std::cout << "=== Running Test: Skill Dynamic Patch & Curator Rollback ===" << std::endl;
+    std::string test_dir = GetTempTestDir();
+    std::string skill_dir = test_dir + "/goutoujunshi";
+    fs::create_directories(skill_dir);
+
+    std::string initial_skill_md = "---\nname: goutoujunshi\ndescription: 职场与博弈军师\nversion: 1.0.0\nmood_triggers: [\"FRUSTRATED\", \"ANXIOUS\"]\n---\n# 军师策略\n面对冷淡，绝不秒回。\n";
+    {
+        std::ofstream ofs(skill_dir + "/SKILL.md");
+        ofs << initial_skill_md;
+    }
+
+    auto posix_fs = std::make_shared<PosixFileSystem>();
+    SkillRegistry registry(posix_fs);
+    ASSERT_EQ(registry.DiscoverAndLoad(test_dir), 1);
+    ASSERT_TRUE(registry.HasSkill("goutoujunshi"));
+
+    // 1. 验证 Compact Catalog
+    std::string catalog = registry.GetCompactCatalogPrompt();
+    ASSERT_TRUE(catalog.find("- goutoujunshi: 职场与博弈军师") != std::string::npos);
+
+    // 2. 验证情绪敏感触发 (Mood Match)
+    audio_agent::AffectiveState aff;
+    aff.mood = audio_agent::MoodTag::FRUSTRATED;
+    std::string matched = registry.MatchTriggerWithMood("我今天好难办", aff);
+    ASSERT_EQ(matched, "goutoujunshi");
+
+    // 3. 验证动态打补丁 (ApplySkillPatch)
+    bool patched = registry.ApplySkillPatch("goutoujunshi", "面对冷淡，绝不秒回。", "面对冷淡，先静观其变，三思后行。", "纯口语铁律：静观其变。");
+    ASSERT_TRUE(patched);
+
+    // 验证 .bak 快照存在
+    std::string bak_path = skill_dir + "/SKILL.md.bak";
+    ASSERT_TRUE(posix_fs->FileExists(bak_path));
+    ASSERT_TRUE(posix_fs->ReadFile(bak_path).find("绝不秒回") != std::string::npos);
+
+    // 验证新文件已更新
+    ASSERT_TRUE(posix_fs->ReadFile(skill_dir + "/SKILL.md").find("先静观其变") != std::string::npos);
+    SkillManifest sm;
+    ASSERT_TRUE(registry.GetSkill("goutoujunshi", sm));
+    ASSERT_EQ(sm.version, "2.0.0");
+
+    // 4. 验证防劣化策展器 (SkillCurator): 三振出局自动回滚快照
+    bool rb1 = registry.RecordSkillOutcome("goutoujunshi", -0.4f, false);
+    ASSERT_FALSE(rb1);
+    bool rb2 = registry.RecordSkillOutcome("goutoujunshi", -0.5f, true);
+    ASSERT_FALSE(rb2);
+    bool rb3 = registry.RecordSkillOutcome("goutoujunshi", -0.35f, false);
+    ASSERT_TRUE(rb3); // 触发三振出局自动回退！
+
+    // 验证已自动回滚为原版本
+    std::string reverted_content = posix_fs->ReadFile(skill_dir + "/SKILL.md");
+    ASSERT_TRUE(reverted_content.find("绝不秒回") != std::string::npos);
+
+    // 5. 验证自主创建新技能 (CreateEvolvedSkill)
+    SkillManifest evolved_m;
+    evolved_m.id = "evolved_meeting";
+    evolved_m.name = "会议速记";
+    evolved_m.description = "极速会议提炼";
+    bool created = registry.CreateEvolvedSkill(evolved_m, "---\nname: evolved_meeting\ndescription: 极速会议提炼\n---\n提取Action items");
+    ASSERT_TRUE(created);
+    ASSERT_TRUE(registry.HasSkill("evolved_meeting"));
+
+    // 6. 验证生命周期流转 (RunCuratorMaintenance)
+    registry.GetSkill("evolved_meeting", evolved_m);
+    evolved_m.last_used_timestamp_ms = 1000;
+    evolved_m.is_evolved = true;
+    registry.RegisterSkill(evolved_m);
+
+    // 模拟 15 天后
+    int64_t after_15_days = 1000 + 15LL * 24 * 3600 * 1000;
+    registry.RunCuratorMaintenance(after_15_days);
+    registry.GetSkill("evolved_meeting", evolved_m);
+    ASSERT_EQ(evolved_m.status, "stale");
+
+    // Stale 技能应自动移出 Compact Catalog
+    std::string new_catalog = registry.GetCompactCatalogPrompt();
+    ASSERT_TRUE(new_catalog.find("evolved_meeting") == std::string::npos);
+
+    fs::remove_all(test_dir);
+    std::cout << "[PASS] Skill Dynamic Patch & Curator Rollback passed." << std::endl;
+}
+
+void TestHonchoAffectiveProfileAndEvolutionWorker() {
+    std::cout << "=== Running Test: Honcho Affective Profile & EvolutionWorker ===" << std::endl;
+    std::string test_dir = GetTempTestDir();
+    auto posix_fs = std::make_shared<PosixFileSystem>();
+
+    // 1. 测试 MemoryStore 情感画像
+    std::string mem_file = test_dir + "/memory.json";
+    auto store = std::make_shared<MemoryStore>(posix_fs, mem_file);
+    store->AddAntiPattern("不要对我说'你要冷静'");
+    store->AddStressor("代码死锁Bug");
+    store->AddSoothingAnchor("提到家里的小猫");
+    store->Save();
+
+    std::string aff_prompt = store->FormatAffectivePrompt();
+    ASSERT_TRUE(aff_prompt.find("不要对我说'你要冷静'") != std::string::npos);
+    ASSERT_TRUE(aff_prompt.find("代码死锁Bug") != std::string::npos);
+    ASSERT_TRUE(aff_prompt.find("提到家里的小猫") != std::string::npos);
+
+    // 重新加载验证序列化
+    auto reload_store = std::make_shared<MemoryStore>(posix_fs, mem_file);
+    reload_store->Load();
+    auto prof = reload_store->GetAffectiveProfile();
+    ASSERT_EQ(prof.anti_patterns.size(), 1);
+    ASSERT_EQ(prof.stressors.size(), 1);
+    ASSERT_EQ(prof.soothing_anchors.size(), 1);
+
+    // 2. 测试 EvolutionWorker 启发式抽取与自进化闭环
+    auto registry = std::make_shared<SkillRegistry>(posix_fs);
+    registry->DiscoverAndLoad(test_dir);
+    EvolutionWorker worker(store, registry, nullptr);
+    worker.Start();
+
+    // 投递用户纠错指令："以后遇到这种情况要先安抚情绪，禁止长篇大论"
+    worker.EnqueueTurn(
+        "以后遇到这种情况要先安抚情绪，禁止长篇大论",
+        "收到，我记住了。",
+        false,
+        audio_agent::AffectiveState{},
+        audio_agent::AffectiveState{}
+    );
+
+    // 留出后台线程消费时间
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    worker.Stop();
+
+    // 验证新进化技能自动生成并落盘
+    ASSERT_TRUE(registry->HasSkill("evolved_custom_rule"));
+    SkillManifest custom_m;
+    ASSERT_TRUE(registry->GetSkill("evolved_custom_rule", custom_m));
+    ASSERT_TRUE(custom_m.edge_prompt.find("先安抚情绪") != std::string::npos);
+
+    fs::remove_all(test_dir);
+    std::cout << "[PASS] Honcho Affective Profile & EvolutionWorker passed." << std::endl;
+}
+
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
@@ -623,6 +810,9 @@ void RunHarnessTestSuites() {
     TestHarnessCApi();
     TestSkillRegistryAndDynamicSkills();
     TestCharacterRegistryAndSoulEngine();
+    TestEmotionPerceptorAndProsodyFusion();
+    TestSkillDynamicPatchAndCuratorRollback();
+    TestHonchoAffectiveProfileAndEvolutionWorker();
 
-    std::cout << "\nALL 9 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 12 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

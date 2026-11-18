@@ -21,6 +21,7 @@
 namespace audio_agent {
 
 SherpaOnnxPerceptionEngine::SherpaOnnxPerceptionEngine() {
+    emotion_perceptor_ = std::make_shared<EmotionPerceptor>();
     InitSherpaSymbols();
 }
 
@@ -166,6 +167,9 @@ void SherpaOnnxPerceptionEngine::SetModelPath(const std::string& path) {
 void SherpaOnnxPerceptionEngine::SetManualText(const std::string& text) {
     std::lock_guard<std::mutex> lock(recognizer_mtx_);
     manual_text_ = text;
+    if (emotion_perceptor_ && !text.empty()) {
+        emotion_perceptor_->UpdateRecognizedText(text, true);
+    }
     if (!text.empty()) {
         endpoint_detected_.store(true, std::memory_order_release);
     }
@@ -178,6 +182,10 @@ bool SherpaOnnxPerceptionEngine::AcceptAudioChunk(const float* samples, int32_t 
     }
     float avg_energy = count > 0 ? (energy / count) : 0.0f;
     bool is_voice = avg_energy > 0.025f;
+
+    if (emotion_perceptor_) {
+        emotion_perceptor_->ProcessAudioFrame(samples, count, is_voice || in_speech_);
+    }
 
     if (is_model_loaded_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(recognizer_mtx_);
@@ -241,6 +249,9 @@ std::string SherpaOnnxPerceptionEngine::GetRecognizedText(bool is_final) {
         std::string res = manual_text_;
         manual_text_.clear();
         endpoint_detected_.store(false, std::memory_order_release);
+        if (emotion_perceptor_) {
+            emotion_perceptor_->UpdateRecognizedText(res, true);
+        }
         return res;
     }
 
@@ -260,12 +271,18 @@ std::string SherpaOnnxPerceptionEngine::GetRecognizedText(bool is_final) {
             if (!text.empty()) {
                 LOGI("Final recognized ASR query emitted: '%s'", text.c_str());
             }
+                if (emotion_perceptor_) {
+                    emotion_perceptor_->UpdateRecognizedText(text, true);
+                }
             return text;
         } else {
             if (!text.empty()) {
                 last_partial_text_ = text;
                 return text;
             }
+                if (emotion_perceptor_) {
+                    emotion_perceptor_->UpdateRecognizedText(text, false);
+                }
             return in_speech_ ? "正在倾听..." : "";
         }
     }
@@ -288,6 +305,21 @@ void SherpaOnnxPerceptionEngine::Reset() {
 
     if (is_model_loaded_.load(std::memory_order_acquire) && recognizer_ && stream_) {
         fn_reset_(recognizer_, stream_);
+    }
+    if (emotion_perceptor_) {
+        emotion_perceptor_->ResetTurn();
+    }
+}
+AffectiveState SherpaOnnxPerceptionEngine::GetLastAffectiveState() const {
+    if (emotion_perceptor_) {
+        return emotion_perceptor_->GetAffectiveState();
+    }
+    return AffectiveState{};
+}
+
+void SherpaOnnxPerceptionEngine::NotifyBargeIn() {
+    if (emotion_perceptor_) {
+        emotion_perceptor_->RecordBargeIn();
     }
 }
 

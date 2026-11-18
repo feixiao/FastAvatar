@@ -261,6 +261,197 @@ std::string SkillRegistry::MatchTrigger(const std::string& query) const {
     return "";
 }
 
+std::string SkillRegistry::MatchTriggerWithMood(const std::string& query, const audio_agent::AffectiveState& affect) const {
+    std::string direct_match = MatchTrigger(query);
+    if (!direct_match.empty()) {
+        return direct_match;
+    }
+
+    if (affect.mood != audio_agent::MoodTag::NEUTRAL && affect.mood != audio_agent::MoodTag::HAPPY) {
+        std::string mood_str = audio_agent::MoodTagToString(affect.mood);
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [id, skill] : skills_) {
+            if (!skill.is_active || skill.status == "archived") continue;
+            for (const auto& mt : skill.mood_triggers) {
+                if (mt == mood_str) {
+                    return id;
+                }
+            }
+        }
+    }
+    return "";
+}
+
+std::string SkillRegistry::GetCompactCatalogPrompt() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (skills_.empty()) return "";
+
+    std::string out = "[Available Skills]\n";
+    for (const auto& [id, skill] : skills_) {
+        if (!skill.is_active || skill.status == "archived" || skill.status == "stale") continue;
+        out += "- " + skill.id + ": " + (skill.description.empty() ? skill.name : skill.description) + "\n";
+    }
+    return out;
+}
+
+bool SkillRegistry::ApplySkillPatch(
+    const std::string& skill_id,
+    const std::string& find_block,
+    const std::string& replace_block,
+    const std::string& distilled_edge_prompt
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = skills_.find(skill_id);
+    if (it == skills_.end()) return false;
+
+    SkillManifest& manifest = it->second;
+    std::string skill_md_path = manifest.root_dir + "/SKILL.md";
+    if (!fs_->FileExists(skill_md_path) && !manifest.entry_file.empty()) {
+        skill_md_path = manifest.root_dir + "/" + manifest.entry_file;
+    }
+    if (!fs_->FileExists(skill_md_path)) {
+        return false;
+    }
+
+    std::string content = fs_->ReadFile(skill_md_path);
+
+    // 1. 备份原文件 (SKILL.md.bak)
+    std::string bak_path = skill_md_path + ".bak";
+    fs_->WriteFile(bak_path, content);
+
+    // 2. 替换或追加
+    if (!find_block.empty() && content.find(find_block) != std::string::npos) {
+        size_t pos = content.find(find_block);
+        content.replace(pos, find_block.length(), replace_block);
+    } else if (find_block.empty() && !replace_block.empty()) {
+        content += "\n\n" + replace_block;
+    } else {
+        return false;
+    }
+
+    // 3. 落盘
+    if (!fs_->WriteFile(skill_md_path, content)) {
+        return false;
+    }
+
+    // 4. 更新内存
+    manifest.version_num++;
+    manifest.version = std::to_string(manifest.version_num) + ".0.0";
+    if (!distilled_edge_prompt.empty()) {
+        manifest.edge_prompt = distilled_edge_prompt;
+    }
+    manifest.is_evolved = true;
+    manifest.consecutive_negative_count = 0;
+
+    return true;
+}
+
+bool SkillRegistry::CreateEvolvedSkill(const SkillManifest& manifest, const std::string& skill_md_content) {
+    if (manifest.id.empty()) return false;
+
+    std::string base_dir = last_scanned_dir_.empty() ? "assets/skills" : last_scanned_dir_;
+    std::string evolved_root = base_dir + "/evolved/" + manifest.id;
+    fs_->CreateDirectories(evolved_root);
+
+    std::string skill_md_path = evolved_root + "/SKILL.md";
+    if (!fs_->WriteFile(skill_md_path, skill_md_content)) {
+        return false;
+    }
+
+    SkillManifest m = manifest;
+    m.root_dir = evolved_root;
+    m.entry_file = "SKILL.md";
+    m.is_evolved = true;
+    m.is_active = true;
+    m.status = "active";
+    m.version_num = 1;
+    m.version = "1.0.0";
+    m.consecutive_negative_count = 0;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    skills_[m.id] = m;
+    return true;
+}
+
+bool SkillRegistry::RollbackSkill(const std::string& skill_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = skills_.find(skill_id);
+    if (it == skills_.end()) return false;
+
+    SkillManifest& manifest = it->second;
+    std::string skill_md_path = manifest.root_dir + "/SKILL.md";
+    std::string bak_path = skill_md_path + ".bak";
+
+    if (fs_->FileExists(bak_path)) {
+        std::string bak_content = fs_->ReadFile(bak_path);
+        fs_->WriteFile(skill_md_path, bak_content);
+        ParseSkillMarkdown(bak_content, manifest.root_dir, manifest);
+        manifest.consecutive_negative_count = 0;
+        return true;
+    } else {
+        if (manifest.is_evolved) {
+            manifest.status = "archived";
+            manifest.is_active = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SkillRegistry::RecordSkillOutcome(const std::string& skill_id, float valence_delta, bool was_interrupted) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = skills_.find(skill_id);
+    if (it == skills_.end()) return false;
+
+    SkillManifest& manifest = it->second;
+    manifest.use_count++;
+    manifest.avg_valence_delta = 0.7f * manifest.avg_valence_delta + 0.3f * valence_delta;
+
+    if (was_interrupted || valence_delta < -0.30f) {
+        manifest.consecutive_negative_count++;
+        if (manifest.consecutive_negative_count >= 3) {
+            std::string skill_md_path = manifest.root_dir + "/SKILL.md";
+            std::string bak_path = skill_md_path + ".bak";
+            if (fs_->FileExists(bak_path)) {
+                std::string bak_content = fs_->ReadFile(bak_path);
+                fs_->WriteFile(skill_md_path, bak_content);
+                ParseSkillMarkdown(bak_content, manifest.root_dir, manifest);
+            } else if (manifest.is_evolved) {
+                manifest.status = "archived";
+                manifest.is_active = false;
+            }
+            manifest.consecutive_negative_count = 0;
+            return true;
+        }
+    } else {
+        manifest.consecutive_negative_count = 0;
+    }
+    return false;
+}
+
+size_t SkillRegistry::RunCuratorMaintenance(int64_t current_time_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t changes = 0;
+    constexpr int64_t k14DaysMs = 14LL * 24 * 3600 * 1000;
+    constexpr int64_t k30DaysMs = 30LL * 24 * 3600 * 1000;
+
+    for (auto& [id, skill] : skills_) {
+        if (!skill.is_evolved) continue;
+        if (skill.last_used_timestamp_ms == 0) continue;
+
+        int64_t idle_ms = current_time_ms - skill.last_used_timestamp_ms;
+        if (idle_ms > k30DaysMs && skill.status != "archived") {
+            skill.status = "archived";
+            skill.is_active = false;
+            changes++;
+        } else if (idle_ms > k14DaysMs && skill.status == "active") {
+            skill.status = "stale";
+            changes++;
+        }
+    }
+    return changes;
+}
+
 std::string SkillRegistry::ExtractSkillAdvice(
     const std::string& skill_id,
     const std::string& query,
@@ -438,6 +629,10 @@ bool SkillRegistry::ParseSkillJson(const std::string& json_content, const std::s
     out_manifest.knowledge_dir = ExtractJsonStringLocal(json_content, "knowledge_dir");
     out_manifest.entry_file = ExtractJsonStringLocal(json_content, "entry_file");
     if (out_manifest.entry_file.empty()) out_manifest.entry_file = "SKILL.md";
+    out_manifest.mood_triggers = ExtractJsonStringArrayLocal(json_content, "mood_triggers");
+    out_manifest.status = ExtractJsonStringLocal(json_content, "status");
+    if (out_manifest.status.empty()) out_manifest.status = "active";
+
 
     if (out_manifest.id.empty()) {
         fs::path p(dir_path);
@@ -471,9 +666,22 @@ bool SkillRegistry::ParseSkillMarkdown(const std::string& md_content, const std:
             out_manifest.name = out_manifest.id;
         } else if (line.rfind("description:", 0) == 0) {
             out_manifest.description = Trim(line.substr(12));
+        } else if (line.rfind("version:", 0) == 0) {
+            out_manifest.version = Trim(line.substr(8));
+        } else if (line.rfind("mood_triggers:", 0) == 0) {
+            std::string triggers_str = Trim(line.substr(14));
+            std::stringstream ss(triggers_str);
+            std::string item;
+            while (std::getline(ss, item, ',')) {
+                item = Trim(item);
+                if (!item.empty() && item.front() == '[') item = Trim(item.substr(1));
+                if (!item.empty() && item.back() == ']') item = Trim(item.substr(0, item.size() - 1));
+                if (!item.empty() && item.front() == '"') item = Trim(item.substr(1));
+                if (!item.empty() && item.back() == '"') item = Trim(item.substr(0, item.size() - 1));
+                if (!item.empty()) out_manifest.mood_triggers.push_back(item);
+            }
         }
     }
-
     if (out_manifest.id.empty()) {
         fs::path p(dir_path);
         out_manifest.id = p.filename().string();

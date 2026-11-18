@@ -36,6 +36,7 @@ struct PipelineObserver {
     std::function<void(const LlmStats& stats)> on_llm_stats;
     std::function<void(const std::string& persona_id, const std::string& persona_name)> on_persona_switched;
     std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted)> on_turn_completed;
+    std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted, const AffectiveState& affect)> on_turn_completed_affective;
 };
 
 /**
@@ -151,6 +152,12 @@ public:
     }
     std::vector<DialogueTurn> GetActiveTurns() const {
         return memory_.GetActiveTurns();
+    }
+    AffectiveState GetLastAffectiveState() const {
+        if (perception_engine_) {
+            return perception_engine_->GetLastAffectiveState();
+        }
+        return AffectiveState{};
     }
     std::string FormatPromptContext(const std::string& current_query) const {
         return memory_.FormatPromptContext(current_query);

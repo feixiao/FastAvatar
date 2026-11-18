@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <ostream>
+#include "EmotionTypes.hpp"
 
 namespace audio_agent {
 
@@ -58,6 +59,12 @@ public:
 
     // Optional: Set on-device model weights directory (Sherpa-onnx Zipformer)
     virtual void SetModelPath(const std::string& /*path*/) {}
+
+    // Get last calculated affective state (from EmotionPerceptor)
+    virtual AffectiveState GetLastAffectiveState() const { return AffectiveState{}; }
+
+    // Notify perception engine of an external barge-in interruption event
+    virtual void NotifyBargeIn() {}
 };
 
 /**

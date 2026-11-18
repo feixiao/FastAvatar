@@ -310,6 +310,83 @@ std::vector<EpisodeItem> MemoryStore::GetRecentEpisodes(size_t limit) const {
     }
     return out;
 }
+AffectiveProfile MemoryStore::GetAffectiveProfile() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return affective_profile_;
+}
+
+void MemoryStore::SetAffectiveProfile(const AffectiveProfile& profile) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    affective_profile_ = profile;
+    NotifyChangedLocked();
+}
+
+void MemoryStore::AddStressor(const std::string& stressor) {
+    if (stressor.empty()) return;
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (const auto& s : affective_profile_.stressors) {
+        if (s == stressor) return;
+    }
+    affective_profile_.stressors.push_back(stressor);
+    NotifyChangedLocked();
+}
+
+void MemoryStore::AddAntiPattern(const std::string& anti_pattern) {
+    if (anti_pattern.empty()) return;
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (const auto& a : affective_profile_.anti_patterns) {
+        if (a == anti_pattern) return;
+    }
+    affective_profile_.anti_patterns.push_back(anti_pattern);
+    NotifyChangedLocked();
+}
+
+void MemoryStore::AddSoothingAnchor(const std::string& anchor) {
+    if (anchor.empty()) return;
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (const auto& a : affective_profile_.soothing_anchors) {
+        if (a == anchor) return;
+    }
+    affective_profile_.soothing_anchors.push_back(anchor);
+    NotifyChangedLocked();
+}
+
+std::string MemoryStore::FormatAffectivePrompt() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (affective_profile_.stressors.empty() &&
+        affective_profile_.anti_patterns.empty() &&
+        affective_profile_.soothing_anchors.empty()) {
+        return "";
+    }
+    std::ostringstream oss;
+    oss << "\n【用户情感心智画像与沟通策略】:\n";
+    if (!affective_profile_.anti_patterns.empty()) {
+        oss << "- 沟通禁忌: ";
+        for (size_t i = 0; i < affective_profile_.anti_patterns.size(); ++i) {
+            oss << affective_profile_.anti_patterns[i];
+            if (i + 1 < affective_profile_.anti_patterns.size()) oss << "；";
+        }
+        oss << "\n";
+    }
+    if (!affective_profile_.stressors.empty()) {
+        oss << "- 敏感压力源: ";
+        for (size_t i = 0; i < affective_profile_.stressors.size(); ++i) {
+            oss << affective_profile_.stressors[i];
+            if (i + 1 < affective_profile_.stressors.size()) oss << "；";
+        }
+        oss << "\n";
+    }
+    if (!affective_profile_.soothing_anchors.empty()) {
+        oss << "- 有效安抚锚点: ";
+        for (size_t i = 0; i < affective_profile_.soothing_anchors.size(); ++i) {
+            oss << affective_profile_.soothing_anchors[i];
+            if (i + 1 < affective_profile_.soothing_anchors.size()) oss << "；";
+        }
+        oss << "\n";
+    }
+    return oss.str();
+}
+
 
 std::string MemoryStore::FormatMemoryPrompt() const {
     std::lock_guard<std::mutex> lock(mtx_);
@@ -384,6 +461,29 @@ std::string MemoryStore::ToJson() const {
         oss << "\n";
     }
     oss << "  ]\n";
+    oss << "  ,\n";
+    // Affective Profile
+    oss << "  \"affective_profile\": {\n";
+    oss << "    \"preferred_persona_on_sad\": \"" << JsonEscape(affective_profile_.preferred_persona_on_sad) << "\",\n";
+    oss << "    \"stressors\": [";
+    for (size_t i = 0; i < affective_profile_.stressors.size(); ++i) {
+        oss << "\"" << JsonEscape(affective_profile_.stressors[i]) << "\"";
+        if (i + 1 < affective_profile_.stressors.size()) oss << ",";
+    }
+    oss << "],\n";
+    oss << "    \"anti_patterns\": [";
+    for (size_t i = 0; i < affective_profile_.anti_patterns.size(); ++i) {
+        oss << "\"" << JsonEscape(affective_profile_.anti_patterns[i]) << "\"";
+        if (i + 1 < affective_profile_.anti_patterns.size()) oss << ",";
+    }
+    oss << "],\n";
+    oss << "    \"soothing_anchors\": [";
+    for (size_t i = 0; i < affective_profile_.soothing_anchors.size(); ++i) {
+        oss << "\"" << JsonEscape(affective_profile_.soothing_anchors[i]) << "\"";
+        if (i + 1 < affective_profile_.soothing_anchors.size()) oss << ",";
+    }
+    oss << "]\n";
+    oss << "  }\n";
 
     oss << "}\n";
     return oss.str();
@@ -479,6 +579,24 @@ bool MemoryStore::FromJson(const std::string& json_str) {
                     episodes_.push_back(std::move(ei));
                 }
                 cursor = obj_end + 1;
+            }
+        }
+    }
+    // 4. 解析 affective_profile
+    size_t aff_pos = json_str.find("\"affective_profile\"");
+    if (aff_pos != std::string::npos) {
+        size_t obj_start = json_str.find('{', aff_pos);
+        if (obj_start != std::string::npos) {
+            size_t obj_end = FindMatchingBracket(json_str, obj_start, '{', '}');
+            if (obj_end != std::string::npos) {
+                std::string aff_str = json_str.substr(obj_start, obj_end - obj_start + 1);
+                affective_profile_.preferred_persona_on_sad = ExtractJsonString(aff_str, "preferred_persona_on_sad");
+                if (affective_profile_.preferred_persona_on_sad.empty()) {
+                    affective_profile_.preferred_persona_on_sad = "companion";
+                }
+                affective_profile_.stressors = ExtractJsonStringArray(aff_str, "stressors");
+                affective_profile_.anti_patterns = ExtractJsonStringArray(aff_str, "anti_patterns");
+                affective_profile_.soothing_anchors = ExtractJsonStringArray(aff_str, "soothing_anchors");
             }
         }
     }

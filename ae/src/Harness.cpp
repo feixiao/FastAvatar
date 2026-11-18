@@ -84,6 +84,18 @@ bool Harness::Init(const HarnessConfig& config) {
         }
     }
 
+    // 初始化自主进化复盘工作器 (EvolutionWorker)
+    evolution_worker_ = std::make_shared<EvolutionWorker>(
+        memory_store_,
+        skill_registry_,
+        cloud_bridge_,
+        [this](const audio_agent::MemoryFact& fact) {
+            if (pipeline_) {
+                pipeline_->AddFact(fact.fact_text);
+            }
+        }
+    );
+
     // 8. 初始化角色灵魂注册中枢并扫描加载角色包
     character_registry_ = std::make_shared<CharacterRegistry>(fs_);
     if (!config_.characters_dir.empty()) {
@@ -110,6 +122,22 @@ bool Harness::Init(const HarnessConfig& config) {
             user_on_turn_completed(user_query, assistant_response, was_interrupted);
         }
     };
+        auto user_on_turn_completed_aff = obs.on_turn_completed_affective;
+        obs.on_turn_completed_affective = [this, user_on_turn_completed_aff](
+            const std::string& user_query,
+            const std::string& assistant_response,
+            bool was_interrupted,
+            const audio_agent::AffectiveState& affect
+        ) {
+            if (evolution_worker_) {
+                audio_agent::AffectiveState start_aff;
+                std::string active_skill = skill_registry_ ? skill_registry_->MatchTrigger(user_query) : "";
+                evolution_worker_->EnqueueTurn(user_query, assistant_response, was_interrupted, start_aff, affect, active_skill);
+            }
+            if (user_on_turn_completed_aff) {
+                user_on_turn_completed_aff(user_query, assistant_response, was_interrupted, affect);
+            }
+        };
 
     pipeline_->SetObserver(obs);
 
@@ -127,6 +155,9 @@ bool Harness::Start() {
     if (memory_extractor_) {
         memory_extractor_->Start();
     }
+    if (evolution_worker_) {
+        evolution_worker_->Start();
+    }
 
     if (pipeline_) {
         return pipeline_->Start();
@@ -141,6 +172,9 @@ void Harness::Stop() {
 
     if (memory_extractor_) {
         memory_extractor_->Stop();
+    }
+    if (evolution_worker_) {
+        evolution_worker_->Stop();
     }
 
     if (pipeline_) {
@@ -161,7 +195,6 @@ std::string Harness::AssembleCombinedPrompt(const std::string& query, bool is_ed
     std::string prompt;
 
     // 1. 第一层：宿主灵魂 (Soul Layer)
-    // 优先从 CharacterRegistry 获取角色基底；若未注册则从 PersonaSlot 或系统默认回退
     if (character_registry_ && character_registry_->HasCharacter(char_id)) {
         prompt = character_registry_->AssembleCharacterPrompt(char_id, query, is_edge_slm);
     } else if (skill_registry_ && skill_registry_->HasSkill(char_id)) {
@@ -173,10 +206,18 @@ std::string Harness::AssembleCombinedPrompt(const std::string& query, bool is_ed
         }
     }
 
-    // 2. 第二层：动态外挂技能叠加 (Skill Plugin Layer)
+    // 注入 Compact Skill Catalog (<100 tokens)
+    if (skill_registry_ && !is_edge_slm) {
+        std::string catalog = skill_registry_->GetCompactCatalogPrompt();
+        if (!catalog.empty()) {
+            prompt += "\n\n" + catalog;
+        }
+    }
+
+    // 2. 第二层：动态外挂技能叠加 (Skill Plugin Layer，支持情绪敏感匹配)
+    audio_agent::AffectiveState current_affect = pipeline_->GetLastAffectiveState();
     if (skill_registry_) {
-        std::string matched_skill = skill_registry_->MatchTrigger(query);
-        // 如果命中外部技能且该技能不是当前角色本我
+        std::string matched_skill = skill_registry_->MatchTriggerWithMood(query, current_affect);
         if (!matched_skill.empty() && matched_skill != char_id) {
             size_t budget = is_edge_slm ? 250 : 1200;
             std::string skill_snippet = skill_registry_->ExtractSkillAdvice(matched_skill, query, budget, is_edge_slm);
@@ -189,6 +230,20 @@ std::string Harness::AssembleCombinedPrompt(const std::string& query, bool is_ed
                               "\n注意：请始终以你当前的角色身份与说话风格组织语言，严禁跳出角色。";
                 }
             }
+        }
+    }
+
+    // 3. 第三层：易变情绪与心智画像 (Volatile Affective Context)
+    if (current_affect.mood != audio_agent::MoodTag::NEUTRAL) {
+        prompt += "\n\n【当前感知到的用户情绪状态】: " + std::string(audio_agent::MoodTagToString(current_affect.mood)) +
+                  " (唤醒度: " + std::to_string(current_affect.arousal).substr(0, 4) +
+                  ", 效价: " + std::to_string(current_affect.valence).substr(0, 5) + ")";
+    }
+
+    if (memory_store_) {
+        std::string aff_prompt = memory_store_->FormatAffectivePrompt();
+        if (!aff_prompt.empty()) {
+            prompt += aff_prompt;
         }
     }
 

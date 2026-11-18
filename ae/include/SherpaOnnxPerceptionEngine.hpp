@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EngineInterfaces.hpp"
+#include "EmotionPerceptor.hpp"
 #include <string>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,9 @@ public:
 
     bool IsModelLoaded() const { return is_model_loaded_.load(std::memory_order_acquire); }
     void SetManualText(const std::string& text);
+    AffectiveState GetLastAffectiveState() const override;
+    void NotifyBargeIn() override;
+    std::shared_ptr<EmotionPerceptor> GetEmotionPerceptor() const { return emotion_perceptor_; }
 
 private:
     bool InitSherpaSymbols();
@@ -62,6 +66,7 @@ private:
     std::string manual_text_;
     std::string last_partial_text_;
 
+    std::shared_ptr<EmotionPerceptor> emotion_perceptor_;
     // 动态符号函数指针定义
     const SherpaOnnxOnlineRecognizer* (*fn_create_recognizer_)(const SherpaOnnxOnlineRecognizerConfig*){nullptr};
     void (*fn_destroy_recognizer_)(const SherpaOnnxOnlineRecognizer*){nullptr};

@@ -31,6 +31,16 @@ struct EpisodeItem {
 };
 
 /**
+ * @brief 第四层：情感心智模型画像 (Affective User Profile - 对齐 Honcho)
+ */
+struct AffectiveProfile {
+    std::vector<std::string> stressors;        ///< 压力源 / 情绪触发点 (Triggers)
+    std::vector<std::string> anti_patterns;    ///< 沟通禁忌 (例如 "不要说你要冷静", "禁止客服腔")
+    std::vector<std::string> soothing_anchors; ///< 安抚锚点 (例如 "喜欢聊宠物", "直接给第一步行动")
+    std::string preferred_persona_on_sad{"companion"}; ///< 悲伤时偏好人设
+};
+
+/**
  * @brief 统一持久化记忆存储 (MemoryStore)
  * 
  * 职责：
@@ -66,6 +76,14 @@ public:
     void AddEpisode(const std::string& summary, const std::vector<std::string>& tags = {});
     std::vector<EpisodeItem> GetRecentEpisodes(size_t limit = 10) const;
 
+    // 情感心智画像 (Affective Profile - Honcho Layer)
+    AffectiveProfile GetAffectiveProfile() const;
+    void SetAffectiveProfile(const AffectiveProfile& profile);
+    void AddStressor(const std::string& stressor);
+    void AddAntiPattern(const std::string& anti_pattern);
+    void AddSoothingAnchor(const std::string& anchor);
+    std::string FormatAffectivePrompt() const;
+
     // 提示词组装
     std::string FormatMemoryPrompt() const;
 
@@ -91,6 +109,7 @@ private:
     std::function<void()> on_changed_;
 
     void NotifyChangedLocked();
+    AffectiveProfile affective_profile_;
 };
 
 } // namespace avatar_harness

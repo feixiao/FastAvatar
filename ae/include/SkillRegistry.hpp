@@ -2,6 +2,7 @@
 
 #include "CompanionPersona.hpp"
 #include "platform/IFileSystem.hpp"
+#include "EmotionTypes.hpp"
 
 #include <string>
 #include <vector>
@@ -30,6 +31,14 @@ struct SkillManifest {
     std::string entry_file;         ///< 核心描述入口文件 (例如 "SKILL.md")
     std::string root_dir;           ///< 技能在宿主文件系统中的绝对根路径
     bool is_active{true};           ///< 是否激活
+    bool is_evolved{false};           ///< 是否为运行时自主进化的动态技能
+    std::string status{"active"};     ///< 状态 ("active", "stale", "archived")
+    int version_num{1};               ///< 内部递增数字版本号
+    int64_t last_used_timestamp_ms{0}; ///< 上次触发时间戳 (毫秒)
+    int use_count{0};                 ///< 累计调用次数
+    int consecutive_negative_count{0}; ///< 连续负反馈计数 (三振出局用)
+    float avg_valence_delta{0.0f};    ///< 平均情绪效价增益 EMA
+    std::vector<std::string> mood_triggers; ///< 情绪触发标签 (例如 "FRUSTRATED", "ANXIOUS")
 };
 
 /**
@@ -87,6 +96,47 @@ public:
      * @return 匹配到的技能 ID，若无匹配返回空字符串
      */
     std::string MatchTrigger(const std::string& query) const;
+
+    /**
+     * @brief 结合用户口语与多模态情绪状态匹配技能 (支持意图或情绪触发)
+     */
+    std::string MatchTriggerWithMood(const std::string& query, const audio_agent::AffectiveState& affect) const;
+
+    /**
+     * @brief 获取用于 Stable Prefix 注入的极简技能目录索引 (<100 Tokens)
+     */
+    std::string GetCompactCatalogPrompt() const;
+
+    /**
+     * @brief 对已存在的技能应用增量补丁 (Patch) 并自动备份快照 (.bak)
+     */
+    bool ApplySkillPatch(
+        const std::string& skill_id,
+        const std::string& find_block,
+        const std::string& replace_block,
+        const std::string& distilled_edge_prompt = ""
+    );
+
+    /**
+     * @brief 创建全新的自主进化技能并落盘
+     */
+    bool CreateEvolvedSkill(const SkillManifest& manifest, const std::string& skill_md_content);
+
+    /**
+     * @brief 将技能回滚到上一版本快照 (.bak) 或归档废弃
+     */
+    bool RollbackSkill(const std::string& skill_id);
+
+    /**
+     * @brief 记录技能单次交互结果，驱动三振出局自动回滚
+     * @return 若触发了自动回滚返回 true
+     */
+    bool RecordSkillOutcome(const std::string& skill_id, float valence_delta, bool was_interrupted);
+
+    /**
+     * @brief 运行防劣化策展器 (14天降级 Stale，30天冷置归档 Archived)
+     */
+    size_t RunCuratorMaintenance(int64_t current_time_ms);
 
     /**
      * @brief 为当前技能和用户提问动态组装包含相关知识切片的 System Prompt

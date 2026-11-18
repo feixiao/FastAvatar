@@ -11,6 +11,7 @@
 #include "AudioAgentPipeline.hpp"
 #include "SkillRegistry.hpp"
 #include "CharacterRegistry.hpp"
+#include "EvolutionWorker.hpp"
 
 #include <memory>
 #include <string>
@@ -90,6 +91,7 @@ public:
     std::shared_ptr<ExplicitMemoryHandler> GetMemoryHandler() const { return memory_handler_; }
     std::shared_ptr<SkillRegistry> GetSkillRegistry() const { return skill_registry_; }
     std::shared_ptr<CharacterRegistry> GetCharacterRegistry() const { return character_registry_; }
+    std::shared_ptr<EvolutionWorker> GetEvolutionWorker() const { return evolution_worker_; }
 
     /**
      * @brief 动态装配宿主灵魂与外挂技能复合 Prompt (Soul-as-Host, Skill-as-Plugin)
@@ -111,6 +113,7 @@ private:
     std::shared_ptr<ConversationRouter> router_;
     std::shared_ptr<SkillRegistry> skill_registry_;
     std::shared_ptr<CharacterRegistry> character_registry_;
+    std::shared_ptr<EvolutionWorker> evolution_worker_;
 
     HarnessConfig config_;
     audio_agent::PipelineObserver observer_;
