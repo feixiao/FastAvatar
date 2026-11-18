@@ -175,5 +175,6 @@ make eval
 - 🌐 **[AI Agent 实时音视频通信协议选型评估：WebRTC / LiveKit vs gRPC](docs/webrtc-livekit-vs-grpc-transport.md)**：端到端 Omni 语音模型、极薄客户端/IoT、多人协同会议、云端渲染数字人与弱网 QoS 场景的选型决策矩阵。
 - 📱 **[03 端侧系统架构与组件技术说明规范 (Edge Architecture Specification)](docs/edge-client-architecture.md)**：以 Android / Pixel 10 & AAOS 为例，详细拆解 UI、前台常驻保活、声学 AEC、C-ABI 意图短路、JNI、C++17 原生 Harness、端侧神经推理与统一 TTS 等 11 大组成部分。
 - 🧬 **[04 ae 自进化技能与多模态流式情绪感知架构设计规范 (ae/docs/self-evolving-emotion-architecture.md)](ae/docs/self-evolving-emotion-architecture.md)**：ae 引擎对齐 Hermes Agent 核心机制（渐进式披露、三振出局回滚快照、SOUL/USER/MEMORY/SKILL 四位一体心智模型）与 $<1.5\text{ms}$ 零显存流式声学韵律情绪感知技术规范。
+- 🧭 **[05 ae Harness 开发者架构指南与系统解构 (ae/docs/harness-architecture.md)](ae/docs/harness-architecture.md)**：以 Harness 开发者视角深入拆解 ae 架构哲学、Core Pipeline vs Cognitive Harness 解耦、依赖倒置 (DI)、双环调度决策树与四位一体心智装配机制。
 - 🤖 **[Android 移动端开发指南](android/README.md)**：Pixel 10 客户端构建、测试与前台服务配置。
 - 🐋 **[Desktop Pet 桌面宠物与语音互动指南 (docs/desktop-pet.md)](docs/desktop-pet.md)**：macOS 桌面宠物交互规范、干饭动效、嘴型闭环、大肥鱼及全桌宠自由替换说明。
