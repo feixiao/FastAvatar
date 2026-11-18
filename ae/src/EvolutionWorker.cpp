@@ -202,8 +202,6 @@ void EvolutionWorker::ProcessTurnLocked(const EvolutionTurnRecord& turn) {
 }
 
 void EvolutionWorker::ExecuteCloudSkillReview(const EvolutionTurnRecord& turn) {
-    if (!skill_registry_) return;
-
     // 启发式自进化降级闭环：捕获用户显式纠错，如 "以后遇到这种情况要..."
     static const std::string kRulePrefix = "以后遇到这种情况要";
     size_t rule_pos = turn.user_query.find(kRulePrefix);
@@ -220,21 +218,17 @@ void EvolutionWorker::ExecuteCloudSkillReview(const EvolutionTurnRecord& turn) {
     if (rule_pos != std::string::npos && rule_pos < turn.user_query.size()) {
         std::string new_rule = turn.user_query.substr(rule_pos);
         if (!new_rule.empty()) {
-            if (!turn.active_skill_id.empty() && skill_registry_->HasSkill(turn.active_skill_id)) {
-                // 对当前技能打补丁
+            if (!turn.active_skill_id.empty() && skill_registry_ && skill_registry_->HasSkill(turn.active_skill_id)) {
+                // 1. 若当前处于特定外挂技能上下文，对当前技能打局部微调补丁
                 std::string replace_text = "【用户纠错进化微规则】: " + new_rule;
                 skill_registry_->ApplySkillPatch(turn.active_skill_id, "", replace_text, new_rule);
             } else {
-                // 创建全新的自进化技能
-                SkillManifest manifest;
-                manifest.id = "evolved_custom_rule";
-                manifest.name = "用户自修技能";
-                manifest.description = "针对用户特定场景纠错自定义生成的应急技能";
-                manifest.edge_prompt = "你是贴心助手。\n【用户指定铁律】：" + new_rule + "\n回答必须简明扼要。";
-                manifest.triggers.push_back("自修");
-
-                std::string skill_md = "---\nname: evolved_custom_rule\ndescription: 用户自修规则\n---\n\n" + new_rule;
-                skill_registry_->CreateEvolvedSkill(manifest, skill_md);
+                // 2. 陪伴型核心收口：绝不凭空新建零碎技能以防人格割裂
+                // 统一将用户纠错沉淀为 USER 情感画像中的安抚锚点与沟通偏好 (USER.md)
+                if (store_) {
+                    store_->AddSoothingAnchor("用户偏好沟通规则: " + new_rule);
+                    store_->Save();
+                }
             }
         }
     }

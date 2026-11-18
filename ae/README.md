@@ -243,13 +243,13 @@ flowchart LR
 - **流式 SSE 协议消费**：通过非阻塞网络客户端建立 Server-Sent Events 流式长连接，将云端返回的实时 Token 逐字喂给 Core 的流式切句器（Chunker）。
 - **打断毫秒级熔断 (`Abort`)**：当全双工打断发生时，立即终止底层 HTTP SSE 传输连接并重置内部协程/线程，避免无用云端 Token 继续下发浪费带宽与算力。
 
-#### 3.8 长期记忆持久化存储 ([MemoryStore.hpp](include/MemoryStore.hpp))
-- **三维持久化模型**：
-  - **Facts (事实库)**：与 Core::ThreeTierMemory L3 对齐的语义事实文本条目；
-  - **Profiles (结构化画像)**：包含 `category`（身份/喜好/习惯）、`key`、`value` 的标签化画像；
-  - **Episodes (情景事件)**：记录带有时间戳与标签的事件摘要备忘。
+#### 3.8 长期记忆持久化存储与四层心智画像 ([MemoryStore.hpp](include/MemoryStore.hpp))
+- **四层持久化体系**：
+  - **L1 Facts (事实库)**：与 Core::ThreeTierMemory L3 对齐的语义事实文本条目；
+  - **L2 Profiles (结构化画像)**：包含 `category`（身份/喜好/习惯）、`key`、`value` 的标签化画像；
+  - **L3 Episodes (情景事件)**：记录带有时间戳与标签的事件摘要备忘；
+  - **L4 Affective Profile (情绪心智画像)**：压力源（stressors）、反感话术（anti_patterns）、安抚锚点（soothing_anchors）及首选人设偏好。
 - **原子安全落盘**：依赖平台抽象层 `IFileSystem` 实现跨平台原子写盘，防止突然掉电或进程被杀导致的数据损坏，支持冷启动即时全量载入并灌入 Core 运行时。
-
 #### 3.9 异步长程记忆抽取与显式记忆指令 ([MemoryExtractor.hpp](include/MemoryExtractor.hpp) & [ExplicitMemoryHandler.hpp](include/ExplicitMemoryHandler.hpp))
 - **异步长程记忆抽取 (MemoryExtractor)**：
   - 拥有独立的后台低优先级工作线程与线程安全任务队列；
@@ -264,6 +264,13 @@ flowchart LR
   - `IFileSystem`：文件读取、原子写入、数据目录路径抽象（POSIX 与 Android filesDir 适配）；
   - `IHttpClient`：流式 SSE 连接、POST 请求抽象（用于接入 OkHttp、NSURLSession 或 libcurl）；
   - `IAudioDevice`：跨平台音频设备采播生命周期抽象（Oboe / CoreAudio 平台适配）。
+
+#### 3.11 自进化技能与多模态流式情绪感知 ([docs/self-evolving-emotion-architecture.md](docs/self-evolving-emotion-architecture.md))
+- **零显存流式情绪感知 ([EmotionPerceptor.hpp](include/EmotionPerceptor.hpp) & [EmotionTypes.hpp](include/EmotionTypes.hpp))**：结合 32ms 流式声学特征（RMS / ZCR / CPS / 停顿率 / Barge-in 打断频率）、文本情绪词典与交互行为，在 $<1.5\text{ms}$ 内完成情绪效价（Valence）与唤醒度（Arousal）融合判定，动态调节 TTS 语速与角色人设。
+- **Hermes 对齐渐进式披露技能注册表 ([SkillRegistry.hpp](include/SkillRegistry.hpp))**：支持 `SKILL.md` 标准与三层渐进注入（目录索引 $\rightarrow$ 微规则 Advice 注入），提供 `PatchSkill` 动态微调与写前 `.bak` 强制快照备份。
+- **零 LLM 开销的防劣化策展器 (`SkillCurator`)**：以用户情绪效价差值（$\Delta\text{Valence} < -0.3$）与打断率为负反馈信号，执行“三振出局”自动秒级还原历史快照，并维护 14 天活跃降级与 30 天冷置归档生命周期。
+- **云端异步自进化慢环 ([EvolutionWorker.hpp](include/EvolutionWorker.hpp))**：后台守护线程监听 `OnTurnCompleted`，在用户负反馈或显式纠错时异步触发云端技能蒸馏与落盘，打通自进化闭环。
+- **完整架构规范文档**：详见 **[ae 自进化与情绪感知架构设计规范 (docs/self-evolving-emotion-architecture.md)](docs/self-evolving-emotion-architecture.md)**。
 
 ---
 
@@ -288,6 +295,11 @@ flowchart LR
 | [ae/include/CpuAffinity.hpp](include/CpuAffinity.hpp) | CPU 异构核心拓扑探测与大核线程绑定 | [ae/src/CpuAffinity.cpp](src/CpuAffinity.cpp) |
 | [ae/include/WatchdogAndRepetition.hpp](include/WatchdogAndRepetition.hpp) | TTFT 延时看门狗与 N-gram 重复幻觉检测 | [ae/src/WatchdogAndRepetition.cpp](src/WatchdogAndRepetition.cpp) |
 | [ae/include/platform/](include/platform/) | 跨平台纯虚抽象接口 (`IFileSystem`, `IHttpClient`, `IAudioDevice`) | [ae/src/platform/PosixFileSystem.cpp](src/platform/PosixFileSystem.cpp) |
+| [ae/include/EmotionPerceptor.hpp](include/EmotionPerceptor.hpp) | 多模态流式情绪感知前端（声学韵律+文本+行为融合） | [ae/src/EmotionPerceptor.cpp](src/EmotionPerceptor.cpp) |
+| [ae/include/EmotionTypes.hpp](include/EmotionTypes.hpp) | 情绪状态定义与声学特征结构体 (`AffectiveState` 等) | Header-only |
+| [ae/include/SkillRegistry.hpp](include/SkillRegistry.hpp) | 渐进式技能注册表与防劣化策展器 (`SkillCurator`) | [ae/src/SkillRegistry.cpp](src/SkillRegistry.cpp) |
+| [ae/include/EvolutionWorker.hpp](include/EvolutionWorker.hpp) | 异步自进化守护线程（技能蒸馏与画像提炼） | [ae/src/EvolutionWorker.cpp](src/EvolutionWorker.cpp) |
+| [ae/docs/self-evolving-emotion-architecture.md](docs/self-evolving-emotion-architecture.md) | Hermes 对齐自进化与流式情绪感知系统架构规范 | 设计规范文档 |
 
 ---
 
@@ -299,6 +311,6 @@ flowchart LR
 # 1. 编译 ae 库 (同时输出 libae.a, libae.dylib 以及兼容别名 libaudio_agent.dylib)
 make ae-build
 
-# 2. 执行 ae 统一测试套件 (包含 18 组核心声学测试 + 7 组认知记忆测试，共 25 组)
+# 2. 执行 ae 统一测试套件 (包含 18 组核心声学测试 + 12 组认知记忆与自进化技能测试，共 30 组)
 make ae-test
 ```

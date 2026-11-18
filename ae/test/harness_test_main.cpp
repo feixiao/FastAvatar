@@ -786,12 +786,10 @@ void TestHonchoAffectiveProfileAndEvolutionWorker() {
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     worker.Stop();
 
-    // 验证新进化技能自动生成并落盘
-    ASSERT_TRUE(registry->HasSkill("evolved_custom_rule"));
-    SkillManifest custom_m;
-    ASSERT_TRUE(registry->GetSkill("evolved_custom_rule", custom_m));
-    ASSERT_TRUE(custom_m.edge_prompt.find("先安抚情绪") != std::string::npos);
-
+    // 验证陪伴型原则：不凭空新建零碎技能，而是沉淀进用户心智画像 (USER.md / AffectiveProfile)
+    ASSERT_FALSE(registry->HasSkill("evolved_custom_rule"));
+    std::string prompt_check = store->FormatAffectivePrompt();
+    ASSERT_TRUE(prompt_check.find("先安抚情绪") != std::string::npos);
     fs::remove_all(test_dir);
     std::cout << "[PASS] Honcho Affective Profile & EvolutionWorker passed." << std::endl;
 }

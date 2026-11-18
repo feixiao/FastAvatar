@@ -5,6 +5,7 @@
 > 1. **零新增大模型体积**：通过流式声学韵律特征 + 文本情绪锚点 + 交互行为融合，实现 $<1.5\text{ms}$ 零显存开销情绪感知。
 > 2. **双环协同自进化**：端侧快环消费技能（$<150\text{ms}$），云端慢环异步静默复盘蒸馏技能（后台 Daemon 线程）。
 > 3. **闭环防劣化机制**：以用户情绪效价差值（$\Delta\text{Valence}$）与打断率（Barge-in）为强化信号，实行“三振出局”自动回滚快照。
+> 4. **陪伴型防人格割裂（去动态新建技能）**：绝不动态凭空创建散碎新技能。自进化全面收敛为“心智画像生长（`USER.md`）+ 记忆沉淀（`MEMORY.md`）+ 既有人格局部微调（`patch_skill`）”。
 
 ---
 
@@ -53,9 +54,9 @@ flowchart TB
         EvoWorker -- "计算 ΔValence 强化增益" --> Curator["SkillCurator (健康度与回滚审计)"]
         Curator -- "连续 3 次负反馈" --> Rollback["自动还原 .bak 快照 (零 LLM 开销)"]
         
-        EvoWorker -- "满足进化门槛 (纠错 / 情绪恶化 / 任务完成)" --> Cloud["CloudBridge (_SKILL_REVIEW_PROMPT)"]
-        Cloud -- "JSON: patch_skill / create_skill / update_affective" --> EvoWorker
-        EvoWorker -- "原子落盘 evolved/SKILL.md" --> SkillReg
+        EvoWorker -- "满足进化门槛 (纠错 / 情绪恶化 / 周期复盘)" --> Cloud["CloudBridge (_VOICE_SKILL_REVIEW_PROMPT)"]
+        Cloud -- "JSON: patch_skill / update_affective / none" --> EvoWorker
+        EvoWorker -- "原子打补丁 / 演进 USER.md 心智画像" --> SkillReg
         SkillReg -- "轻量热重载 Reload()" --> Router
     end
 ```
@@ -204,23 +205,22 @@ assets/skills/
 - 触发的技能 ID: {active_skill_id}
 
 【核心任务】
-判定本次会话是否沉淀出值得长久固化的知识、沟通规则或工具使用经验：
-1. 若已有技能存在策略缺陷或未预料的边缘情况，输出 patch_skill 对其微调（禁止大面积重写，严禁破坏既有规则）；
-2. 若用户创造了全新的任务场景或独特的沟通偏好，输出 create_skill 建立新技能；
-3. 若用户展示了个性化的情绪爆点或沟通禁忌，输出 update_affective_model 更新用户心智画像；
+判定本次会话是否沉淀出值得长久固化的知识、沟通规则或情感心智偏好：
+1. 若已有技能或角色话术存在策略缺陷或未预料的边缘情况，输出 patch_skill 对其微调（禁止大面积重写，严禁破坏既有规则）；
+2. 若用户展示了个性化的情绪爆点、沟通禁忌、安抚偏好或生活事实，输出 update_affective_model 更新用户心智画像 (USER.md / MEMORY.md)；
+3. 【陪伴型铁律】：严禁输出 create_skill 动态捏造新技能，防止角色灵魂 (SOUL.md) 被切碎与意图路由污染；
 4. 若无高价值经验，输出 {"action": "none"}。
-
 【硬性约束】
 - 生成的 edge_prompt 必须专为端侧 3B 小模型深度蒸馏，字数控制在 250 汉字以内；
 - 规则必须是可立即执行的肯定句/否定句，严禁客套空话。
 
 【输出 JSON 契约】
 {
-  "action": "patch_skill" | "create_skill" | "update_affective_model" | "none",
-  "skill_id": "xxx",
+  "action": "patch_skill" | "update_affective_model" | "none",
+  "skill_id": "xxx (当 action 为 patch_skill 时必填)",
   "patch_target": "SKILL.md",
   "find_block": "原有失效/劣质话术片段",
-  "replace_block": "升级后的精准话术与规则",
+  "replace_block": "升级后的精准话术与微规则",
   "distilled_edge_prompt": "蒸馏后的 200 字端侧微规则",
   "rationale": "进化理由：情绪效价由 -0.6 跃升至 +0.7"
 }
@@ -230,7 +230,7 @@ assets/skills/
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Active: 新技能创建 (v1) / 打补丁 (vN)
+    [*] --> Active: 技能微调补丁 (vN) / 预置技能激活
     
     state Active {
         [*] --> Monitoring
@@ -259,17 +259,16 @@ stateDiagram-v2
 
 ---
 
-## 6. 四层记忆模型与 Honcho 情感心智画像
+## 6. 四位一体心智模型 (SOUL / USER / MEMORY / SKILL)
 
-在现有 [MemoryStore.hpp](file:///Users/fx/wk/github/FastAvatar/ae/include/MemoryStore.hpp) 体系下重构为四大隔离层级：
+FastAvatar 对齐 Hermes / Letta 开放标准，确立陪伴型 Agent 的四位一体认知心智体系：
 
-| 记忆层级 | 存储载体 | 内容定义 | 更新时序 | 注入阶段 |
+| 心智载体 | 核心语义 | 内容定义 | 更新时序 | 注入阶段 |
 | :--- | :--- | :--- | :--- | :--- |
-| **L1: Prompt Memory** | `memory.json` (`facts` 数组) | 全局永久事实（用户姓名、称呼、设备配置） | 显式指令修改或长期沉淀 | 会话启动时生成冻结快照 |
-| **L2: Episodic Search** | SQLite FTS5 (分词全文索引) | 历史会话情景切片（带时间戳与当时情绪标签 `[悲伤]`） | 异步提取入库 | 命中追忆类意图时 Top-2 检索注入 |
-| **L3: Procedural Skills** | `assets/skills/` (`SKILL.md`) | 解决任务的标准流程、微规则与话术策略 | `EvolutionWorker` 异步演进 | 匹配命中时提取 Advice 注入 |
-| **L4: Affective Model** | `memory.json` (`affective_profile`) | **用户情绪画像**：压力源（Triggers）、反感话术（Anti-patterns）、安抚锚点 | 复盘线程异步提炼 | 匹配到对应情绪状态时实时注入 |
-
+| **`SOUL.md`** | **Who I am**<br>(角色灵魂) | 角色人设、核心性格、口语发音铁律（控制字数、无 Markdown、无客服腔） | 开发者或用户换肤配置 | 会话启动时生成冻结基座 Prompt |
+| **`USER.md`** | **Who You are**<br>(用户心智画像) | 基础标签（身份/习惯）+ L4 情感画像（压力源、沟通禁忌、安抚锚点） | `EvolutionWorker` 异步抽取演进 | 匹配到对应情绪状态或慢环时实时注入 |
+| **`MEMORY.md`** | **What We shared**<br>(事实与经历) | 长期事实（Facts）+ 近期情景备忘（Episodes） | 显式指令修改或闲暇自动整固 | 命中追忆或生成多轮上下文时召回 |
+| **`SKILL.md`** | **How I act**<br>(专业外挂技能) | 预置领域插件（恋爱分析、哄睡等），**禁止动态新建，仅允许 patch 微调** | 异步微规则补丁落地 | 匹配意图/情绪触发词时注入单条 Advice |
 ### 6.1 L4 情感画像数据格式示例
 ```json
 {
@@ -288,6 +287,6 @@ stateDiagram-v2
 
 | 实施阶段 | 核心交付物 | 涉及关键代码组件 | 验收标准 |
 | :--- | :--- | :--- | :--- |
-| **Phase 1: 情绪感知基座** | `EmotionPerceptor` | `ae/include/EmotionPerceptor.hpp`<br>`ae/src/EmotionPerceptor.cpp`<br>`SherpaOnnxPerceptionEngine.cpp` | • 流式 32ms 帧提取 RMS/ZCR/CPS/停顿率 $<0.5\text{ms}$<br>• 情绪判定准确捕获疲惫、暴躁与打断焦躁<br>• 单测覆盖声学计算与基线校准 |
-| **Phase 2: 渐进披露与技能热读写** | `SkillRegistry` 演进 + `SkillCurator` | `ae/include/SkillRegistry.hpp`<br>`ae/src/SkillRegistry.cpp` | • 实现 `PatchSkill` 与 `CreateEvolvedSkill`<br>• 实现三振出局 `.bak` 自动快照与回滚机制<br>• Prompt 组装重构为 Stable/On-Demand/Volatile 三层 |
-| **Phase 3: 异步自进化闭环** | `EvolutionWorker` (升级 `MemoryExtractor`) | `ae/include/EvolutionWorker.hpp`<br>`ae/src/EvolutionWorker.cpp`<br>`ae/src/Harness.cpp` | • `OnTurnCompleted` 自动化评估情绪变化 $\Delta V$<br>• 云端 `_SKILL_REVIEW_PROMPT` 契约打通<br>• 模拟多轮会话产生静默技能生成与回滚闭环 |
+| **Phase 1: 情绪感知基座** | `EmotionPerceptor` | `include/EmotionPerceptor.hpp`<br>`src/EmotionPerceptor.cpp`<br>`SherpaOnnxPerceptionEngine.cpp` | • 流式 32ms 帧提取 RMS/ZCR/CPS/停顿率 $<0.5\text{ms}$<br>• 情绪判定准确捕获疲惫、暴躁与打断焦躁<br>• 单测覆盖声学计算与基线校准 |
+| **Phase 2: 渐进披露与技能热读写** | `SkillRegistry` 演进 + `SkillCurator` | `include/SkillRegistry.hpp`<br>`src/SkillRegistry.cpp` | • 实现 `PatchSkill` 动态微调<br>• 实现三振出局 `.bak` 自动快照与回滚机制<br>• Prompt 组装重构为 Stable/On-Demand/Volatile 三层 |
+| **Phase 3: 异步自进化闭环** | `EvolutionWorker` (升级 `MemoryExtractor`) | `include/EvolutionWorker.hpp`<br>`src/EvolutionWorker.cpp`<br>`src/Harness.cpp` | • `OnTurnCompleted` 自动化评估情绪变化 $\Delta V$<br>• 云端 `_SKILL_REVIEW_PROMPT` 契约打通<br>• 模拟多轮会话产生静默技能生成与回滚闭环 |
