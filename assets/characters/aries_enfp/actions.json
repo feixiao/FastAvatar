@@ -1,0 +1,11 @@
+{
+  "character_id": "aries_enfp",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "waving": "[ACTION:waving]",
+    "happy": "[ACTION:jumping]",
+    "cheer": "[ACTION:celebrate]",
+    "hug": "[ACTION:review]",
+    "sleep": "[ACTION:sleep]"
+  }
+}

@@ -62,6 +62,12 @@ public:
     // L1: Rollback last assistant response on Barge-in (align with spoken text)
     void RollbackLastAssistantTurn(const std::string& actually_spoken_text);
 
+    // Clear all L1 active and evicted dialogue turns
+    void ClearTurns() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        l1_active_turns_.clear();
+        evicted_turns_pending_summary_.clear();
+    }
     // Get current dialogue context for LLM prompt injection (System prompt + L3 facts + L1 turns)
     std::string FormatPromptContext(const std::string& current_query) const;
 

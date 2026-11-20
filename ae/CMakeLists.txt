@@ -87,13 +87,21 @@ add_executable(ae_bench
     test/ae_bench_main.cpp
 )
 
+# 5. Interactive CLI Executable (Pure Text / Terminal Audio Agent)
+add_executable(ae_cli
+    ${AE_SOURCES}
+    cli/main.cpp
+)
+
 if(ANDROID)
     target_link_libraries(ae android log OpenSLES)
     target_link_libraries(audio_agent android log OpenSLES)
     target_link_libraries(ae_test android log OpenSLES)
+    target_link_libraries(ae_cli android log OpenSLES)
     if(oboe_FOUND)
         target_link_libraries(ae oboe::oboe)
         target_link_libraries(audio_agent oboe::oboe)
+        target_link_libraries(ae_cli oboe::oboe)
     endif()
 elseif(APPLE)
     # macOS CoreAudio / AudioToolbox support
@@ -101,4 +109,5 @@ elseif(APPLE)
     target_link_libraries(audio_agent "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_test "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_bench "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+    target_link_libraries(ae_cli "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
 endif()

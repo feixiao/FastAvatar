@@ -1,0 +1,11 @@
+{
+  "character_id": "pisces_infj",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "waving": "[ACTION:waving]",
+    "comfort": "[ACTION:review]",
+    "listen": "[ACTION:idle]",
+    "hug": "[ACTION:celebrate]",
+    "sleep": "[ACTION:sleep]"
+  }
+}

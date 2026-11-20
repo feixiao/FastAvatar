@@ -479,6 +479,14 @@ ArbitrationResult IntentArbiter::Arbitrate(
                 target = "serenechat";
             } else if (q.find("大白") != std::string_view::npos || q.find("baymax") != std::string_view::npos) {
                 target = "baymax";
+            } else if (q.find("白羊") != std::string_view::npos || q.find("小炽") != std::string_view::npos) {
+                target = "aries_enfp";
+            } else if (q.find("双鱼") != std::string_view::npos || q.find("浅汐") != std::string_view::npos) {
+                target = "pisces_infj";
+            } else if (q.find("水瓶") != std::string_view::npos || q.find("零度") != std::string_view::npos) {
+                target = "aquarius_entp";
+            } else if (q.find("金牛") != std::string_view::npos || q.find("磐石") != std::string_view::npos) {
+                target = "taurus_istj";
             }
             res.status = ArbiterStatus::MATCHED;
             res.domain = ArbiterDomain::PERSONA_SWITCH;

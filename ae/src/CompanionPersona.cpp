@@ -142,6 +142,18 @@ bool CompanionPersonaManager::TryInterceptPersonaSwitch(
 
     if (!target_id.empty()) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (target_id == active_slot_id_) {
+            bool has_switch_intent = (query.find("切") != std::string::npos ||
+                                      query.find("换") != std::string::npos ||
+                                      query.find("变") != std::string::npos ||
+                                      query.find("模式") != std::string::npos ||
+                                      query.find("呼叫") != std::string::npos ||
+                                      query.find("开启") != std::string::npos ||
+                                      query.find("进入") != std::string::npos);
+            if (!has_switch_intent) {
+                return false;
+            }
+        }
         auto it = slots_.find(target_id);
         if (it != slots_.end()) {
             active_slot_id_ = target_id;

@@ -1,0 +1,11 @@
+{
+  "character_id": "aquarius_entp",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "waving": "[ACTION:waving]",
+    "think": "[ACTION:review]",
+    "roam": "[ACTION:roam]",
+    "tease": "[ACTION:celebrate]",
+    "sleep": "[ACTION:sleep]"
+  }
+}

@@ -592,10 +592,14 @@ void TestCharacterRegistryAndSoulEngine() {
     ASSERT_TRUE(fs::exists(chars_dir));
 
     size_t loaded = registry.DiscoverAndLoad(chars_dir);
-    ASSERT_TRUE(loaded >= 3);
+    ASSERT_TRUE(loaded >= 7);
     ASSERT_TRUE(registry.HasCharacter("baymax"));
     ASSERT_TRUE(registry.HasCharacter("whale"));
     ASSERT_TRUE(registry.HasCharacter("girlfriend"));
+    ASSERT_TRUE(registry.HasCharacter("aries_enfp"));
+    ASSERT_TRUE(registry.HasCharacter("pisces_infj"));
+    ASSERT_TRUE(registry.HasCharacter("aquarius_entp"));
+    ASSERT_TRUE(registry.HasCharacter("taurus_istj"));
     CharacterManifest baymax;
     bool found = registry.GetCharacter("baymax", baymax);
     ASSERT_TRUE(found);
@@ -618,6 +622,14 @@ void TestCharacterRegistryAndSoulEngine() {
 
     std::string match_gf = registry.MatchTrigger("切换女友模式");
     ASSERT_EQ(match_gf, "girlfriend");
+    std::string match_aries = registry.MatchTrigger("切换白羊模式");
+    ASSERT_EQ(match_aries, "aries_enfp");
+    std::string match_pisces = registry.MatchTrigger("浅汐在吗");
+    ASSERT_EQ(match_pisces, "pisces_infj");
+    std::string match_aqua = registry.MatchTrigger("切到水瓶");
+    ASSERT_EQ(match_aqua, "aquarius_entp");
+    std::string match_taurus = registry.MatchTrigger("呼叫金牛");
+    ASSERT_EQ(match_taurus, "taurus_istj");
 
     // 3. 端侧 3B 小模型专属交互协议与微规则测试
     // 3.1 情绪扫描协议 (用户表达疲惫/难过)
@@ -646,6 +658,15 @@ void TestCharacterRegistryAndSoulEngine() {
     ASSERT_TRUE(switched);
     ASSERT_EQ(new_slot.id, "baymax");
     ASSERT_TRUE(confirmation.find("电量恢复") != std::string::npos);
+    bool switched_aries = persona_mgr.TryInterceptPersonaSwitch("切换白羊模式", confirmation, new_slot);
+    ASSERT_TRUE(switched_aries);
+    ASSERT_EQ(new_slot.id, "aries_enfp");
+    ASSERT_TRUE(confirmation.find("小炽") != std::string::npos);
+
+    bool switched_pisces = persona_mgr.TryInterceptPersonaSwitch("呼叫浅汐", confirmation, new_slot);
+    ASSERT_TRUE(switched_pisces);
+    ASSERT_EQ(new_slot.id, "pisces_infj");
+    ASSERT_TRUE(confirmation.find("浅汐") != std::string::npos || confirmation.find("世界很吵") != std::string::npos);
 
     // 5. C API 扩展测试
     std::string test_dir = GetTempTestDir();

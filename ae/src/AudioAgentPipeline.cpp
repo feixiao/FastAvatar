@@ -250,7 +250,7 @@ void AudioAgentPipeline::SubmitUserQuery(std::string user_query) {
     if (persona_mgr_.TryInterceptPersonaSwitch(user_query, confirmation, new_slot)) {
         memory_.SetSystemPrompt(persona_mgr_.AssembleSystemPrompt());
         memory_.AddTurn(user_query, confirmation);
-        EnqueueTtsSentence(confirmation);
+        SpeakDirect(confirmation, user_query);
         if (observer_.on_persona_switched) {
             observer_.on_persona_switched(new_slot.id, new_slot.name);
         }
@@ -265,7 +265,7 @@ void AudioAgentPipeline::SubmitUserQuery(std::string user_query) {
             clarification = "请问您要拨打给哪位联系人或哪个电话号码呢？";
         }
         memory_.AddTurn(user_query, clarification);
-        EnqueueTtsSentence(clarification);
+        SpeakDirect(clarification, user_query);
         return;
     }
 

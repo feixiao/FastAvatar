@@ -1,0 +1,11 @@
+{
+  "character_id": "taurus_istj",
+  "actions": {
+    "idle": "[ACTION:idle]",
+    "nod": "[ACTION:review]",
+    "calm": "[ACTION:idle]",
+    "guide": "[ACTION:waving]",
+    "care": "[ACTION:review]",
+    "sleep": "[ACTION:sleep]"
+  }
+}
