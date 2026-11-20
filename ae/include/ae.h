@@ -108,6 +108,7 @@ AE_API void ae_chunker_push(ae_chunker_t* chunker, const char* token, size_t len
 AE_API void ae_chunker_flush(ae_chunker_t* chunker);
 AE_API void ae_chunker_reset(ae_chunker_t* chunker);
 AE_API void ae_chunker_destroy(ae_chunker_t* chunker);
+AE_API void ae_chunker_set_action_cb(ae_chunker_t* chunker, ae_action_cb on_action, void* user_data);
 
 // -------------------------------------------------------------
 // 7. 外部动态技能包扩展与管理 (Skill Engine)

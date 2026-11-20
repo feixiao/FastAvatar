@@ -38,6 +38,8 @@ struct PipelineObserver {
     std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted)> on_turn_completed;
     // affect_start: perceived at turn start (query dequeued / cloud turn started); affect_end: at completion or barge-in.
     std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted, const AffectiveState& affect_start, const AffectiveState& affect_end)> on_turn_completed_affective;
+    std::function<void(const std::string& action_name, const std::string& raw_tag)> on_action;
+    std::function<void(const std::string& action_name, const std::string& direction, float distance)> on_action_command;
 };
 
 /**
@@ -155,6 +157,14 @@ public:
     std::vector<std::string> GetAllFacts() const {
         return memory_.GetAllFacts();
     }
+    void ClearFacts() {
+        memory_.ClearFacts();
+    }
+    bool RemoveFact(const std::string& fact) {
+        return memory_.RemoveFact(fact);
+    }
+    // Directly speak a sentence without LLM inference (e.g. for LOCAL_MEMORY feedback or explicit actions)
+    void SpeakDirect(const std::string& sentence, const std::string& user_query = "");
     std::vector<DialogueTurn> GetActiveTurns() const {
         return memory_.GetActiveTurns();
     }
@@ -191,7 +201,7 @@ private:
     void IdleMonitorWorkerLoop();
 
     // Handles sentence emission from Chunker
-    void EnqueueTtsSentence(std::string sentence);
+    void EnqueueTtsSentence(std::string sentence, bool force = false);
 
     // Handles async tool call dispatch from Chunker
     void DispatchAsyncToolCall(const std::string& tool_json);

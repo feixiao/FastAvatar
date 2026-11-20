@@ -62,12 +62,12 @@ static const ActionRule s_action_rules[] = {
     // 5. 空间移动：向左移 / 奔跑
     {
         ActionType::MOVE_LEFT, "move_left", {-35.0f, 1.0f, "left"},
-        {"向左跑", "往左跑", "去左边", "向左走", "往左走", "左边巡视", "左边巡逻", "往左"}
+        {"向左跑", "往左跑", "去左边", "向左走", "往左走", "左边巡视", "左边巡逻", "往左", "向左移动", "往左移动", "向左"}
     },
     // 6. 空间移动：向右移 / 奔跑
     {
         ActionType::MOVE_RIGHT, "move_right", {35.0f, 1.0f, "right"},
-        {"向右跑", "往右跑", "去右边", "向右走", "往右走", "右边巡视", "右边巡逻", "往右"}
+        {"向右跑", "往右跑", "去右边", "向右走", "往右走", "右边巡视", "右边巡逻", "往右", "向右移动", "往右移动", "向右"}
     },
     // 7. 空间移动：前进 / 巡游漫游
     {
@@ -118,7 +118,7 @@ static const ActionRule s_action_rules[] = {
 };
 
 static constexpr std::string_view s_memory_prefixes[] = {
-    "记住", "帮我记一下", "记一下", "忘掉", "忘了", "清除记忆"
+    "记住", "帮我记一下", "记一下", "忘掉", "忘了", "清除记忆", "清空记忆", "清除所有记忆", "忘掉所有记忆", "把记忆都忘了"
 };
 
 static constexpr std::string_view s_persona_prefixes[] = {

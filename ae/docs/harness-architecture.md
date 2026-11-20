@@ -276,15 +276,15 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | 1 | ~~Core 线程同步写盘~~ 已修复：回调只 `RequestSave()`，由 `MemoryExtractor` 线程落盘 | §8 | — |
 | 2 | ~~ΔV 基线恒为默认值~~ 已修复：Pipeline 采样 `affect_start` 随事件上报 | §9 | — |
-| 3 | `LOCAL_MEMORY` 不播报确认语，query 二次进入 Pipeline | [Harness.cpp:265-270](../src/Harness.cpp#L265-L270) | 用户可能听到 LLM 对“记住…”的自由回复 |
+| 3 | ~~`LOCAL_MEMORY` 不播报确认语，query 二次进入 Pipeline~~ 已修复：`SpeakDirect` 直通 TTS 并同步状态 | [Harness.cpp](../src/Harness.cpp) | — |
 | 4 | ~~云端网络错误被记为打断~~ 已修复：传输失败走 `FailCloudTurn` | §10 | — |
-| 5 | `Init` 后调用 `SetObserver` 会覆盖级联 | [Harness.cpp:333-338](../src/Harness.cpp#L333-L338) | 后台 worker 静默失效 |
+| 5 | ~~`Init` 后调用 `SetObserver` 会覆盖级联~~ 已修复：`SetObserver` 重新编织 worker 级联 | [Harness.cpp](../src/Harness.cpp) | — |
 | 6 | ~~`memory.json` 写入非原子，且多线程并发写~~ 已修复：tmp + fsync + rename，`Save()` 串行化 | §8 | — |
 | 7 | `RollbackTokens(spoken_so_far.size())` 传的是 UTF-8 字节数，不是 token 数 | [AudioAgentPipeline.cpp:220-221](../src/AudioAgentPipeline.cpp#L220-L221) | KV 回滚位置不准 |
-| 8 | `ThreeTierMemory::GetSystemPrompt()` 无锁返回引用，`SubmitQuery` 在调用方线程 `SetSystemPrompt` | [ThreeTierMemory.hpp:101-105](../include/ThreeTierMemory.hpp#L101-L105) | 与 cognition 线程存在数据竞争 |
+| 8 | ~~`ThreeTierMemory::GetSystemPrompt()` 无锁返回引用~~ 已修复：加锁返回深拷贝值 | [ThreeTierMemory.hpp](../include/ThreeTierMemory.hpp) | — |
 | 9 | C ABI 写死 `MockHttpClient` | [ae_c_api.cpp:55](../src/ae_c_api.cpp#L55) | 经 `ae.h` 接入时云端慢环不可用 |
 | 10 | CPU 亲和性绑定未接入：`CpuAffinity` 只在测试中调用 | `src/` 无调用点 | 头文件注释中的大小核绑定不成立 |
-| 11 | watchdog / N-gram 兜底话术被丢弃：先置 `abort_flag_` 再 `EnqueueTtsSentence`，后者在 abort 时直接返回 | [AudioAgentPipeline.cpp:319-325, 585-591, 760-761](../src/AudioAgentPipeline.cpp#L319-L325) | 云端超时或复读时用户听不到任何兜底 |
+| 11 | ~~watchdog / N-gram 兜底话术被丢弃~~ 已修复：`EnqueueTtsSentence` 支持 `force=true` 直通 | [AudioAgentPipeline.cpp](../src/AudioAgentPipeline.cpp) | — |
 | 12 | C ABI `audio_agent_pipeline_abort_cloud_turn` 只有打断语义，没有对应 `FailCloudTurn` 的入口 | [ae_c_api.cpp](../src/ae_c_api.cpp) | 经 C ABI 自行驱动云端流的宿主，网络错误仍会被记为打断 |
 
 ---

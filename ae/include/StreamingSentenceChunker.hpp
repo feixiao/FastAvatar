@@ -16,6 +16,8 @@ namespace audio_agent {
 struct SentenceChunkerCallbacks {
     std::function<void(const std::string& sentence)> on_sentence_ready;
     std::function<void(const std::string& tool_json)> on_tool_call;
+    std::function<void(const std::string& action_name, const std::string& raw_tag)> on_action;
+    std::function<void(const std::string& action_name, const std::string& direction, float distance)> on_action_command;
     std::function<bool()> is_aborted; // check abort flag
     std::function<void()> on_repetition_detected;
 };
@@ -54,6 +56,20 @@ public:
     size_t GetTotalBytesEmitted() const { return total_bytes_emitted_; }
     // Whether a tool call has been parsed and dispatched in this cycle
     bool HasDispatchedToolCall() const { return has_dispatched_tool_; }
+
+    // Action Tag Parsing and Stripping
+    static bool TryParseActionTag(
+        const std::string& text,
+        size_t start_pos,
+        size_t& tag_len,
+        std::string& action_name,
+        std::string& direction,
+        float& distance,
+        std::string& raw_tag
+    );
+    static bool IsPotentialActionTagStart(const std::string& text, size_t start_pos);
+    static size_t FindIncompleteActionTagStart(const std::string& text);
+    void ExtractAndDispatchActionTags();
 
 
 protected:

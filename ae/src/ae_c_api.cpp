@@ -36,7 +36,9 @@ struct ae_chunker_t {
     std::unique_ptr<StreamingSentenceChunker> chunker;
     ae_sentence_cb on_sentence;
     ae_tool_cb on_tool;
+    ae_action_cb on_action;
     void* user_data;
+    void* action_user_data{nullptr};
 };
 
 // -------------------------------------------------------------
@@ -81,6 +83,16 @@ ae_engine_t* ae_create(const ae_config_t* config, const ae_callbacks_t* callback
     obs.on_persona_switched = [handle](const std::string& id, const std::string& name) {
         if (handle->callbacks.on_persona_switched) {
             handle->callbacks.on_persona_switched(id.c_str(), name.c_str(), handle->callbacks.user_data);
+        }
+    };
+    obs.on_action_command = [handle](const std::string& action_name, const std::string& direction, float distance) {
+        if (handle->callbacks.on_action_command) {
+            handle->callbacks.on_action_command(action_name.c_str(), direction.c_str(), distance, handle->callbacks.user_data);
+        }
+    };
+    obs.on_action = [handle](const std::string& action_name, const std::string& /*raw_tag*/) {
+        if (handle->callbacks.on_action_command) {
+            handle->callbacks.on_action_command(action_name.c_str(), "", 0.0f, handle->callbacks.user_data);
         }
     };
 
@@ -231,6 +243,18 @@ ae_chunker_t* ae_chunker_create(ae_sentence_cb on_sentence, ae_tool_cb on_tool, 
             handle->on_tool(tool.c_str(), handle->user_data);
         }
     };
+    cbs.on_action_command = [handle](const std::string& action_name, const std::string& direction, float distance) {
+        if (handle->on_action) {
+            void* u = handle->action_user_data ? handle->action_user_data : handle->user_data;
+            handle->on_action(action_name.c_str(), direction.c_str(), distance, u);
+        }
+    };
+    cbs.on_action = [handle](const std::string& action_name, const std::string& /*raw_tag*/) {
+        if (handle->on_action) {
+            void* u = handle->action_user_data ? handle->action_user_data : handle->user_data;
+            handle->on_action(action_name.c_str(), "", 0.0f, u);
+        }
+    };
 
     handle->chunker = std::make_unique<StreamingSentenceChunker>(std::move(cbs));
     return handle;
@@ -254,6 +278,12 @@ void ae_chunker_reset(ae_chunker_t* chunker) {
 void ae_chunker_destroy(ae_chunker_t* chunker) {
     if (!chunker) return;
     delete chunker;
+}
+
+void ae_chunker_set_action_cb(ae_chunker_t* chunker, ae_action_cb on_action, void* user_data) {
+    if (!chunker) return;
+    chunker->on_action = on_action;
+    chunker->action_user_data = user_data;
 }
 
 // -------------------------------------------------------------

@@ -3,8 +3,153 @@
 #include <algorithm>
 #include <cstring>
 #include <string_view>
-
+#include <unordered_map>
+#include <unordered_set>
+#include <cctype>
+#include <sstream>
 namespace audio_agent {
+static const std::unordered_map<std::string, std::string> kChineseActionMap = {
+    {"微笑", "smile"},
+    {"轻笑", "smile"},
+    {"笑", "smile"},
+    {"大笑", "laugh"},
+    {"偷笑", "chuckle"},
+    {"点头", "nod"},
+    {"摇头", "shake_head"},
+    {"挥手", "waving"},
+    {"打招呼", "waving"},
+    {"叹气", "sigh"},
+    {"叹息", "sigh"},
+    {"思考", "think"},
+    {"琢磨", "think"},
+    {"沉思", "think"},
+    {"歪头", "tilt_head"},
+    {"眨眼", "blink"},
+    {"眨巴眼", "blink"},
+    {"鼓掌", "clap"},
+    {"抱抱", "hug"},
+    {"拥抱", "hug"},
+    {"开心", "happy"},
+    {"欢呼", "celebrate"},
+    {"难过", "sad"},
+    {"哭泣", "cry"},
+    {"流泪", "cry"},
+    {"傲娇", "pout"},
+    {"害羞", "shy"},
+    {"伸懒腰", "stretch"},
+    {"睡觉", "sleep"},
+    {"打哈欠", "yawn"},
+    {"摸头", "pat_head"},
+    {"撒娇", "act_cute"},
+    {"跳跃", "jumping"},
+    {"跳", "jumping"},
+    {"坐下", "sit"},
+    {"起立", "stand"},
+    {"站起来", "stand"},
+    {"走动", "roam"},
+    {"漫游", "roam"},
+    {"安慰", "review"},
+    {"复盘", "review"}
+};
+
+static const std::unordered_set<std::string> kKnownEnglishActions = {
+    "idle", "waving", "wave", "happy", "jumping", "jump",
+    "hug", "comfort", "review", "sleep", "inflate", "scan",
+    "roam", "celebrate", "sit", "stand", "nod", "smile",
+    "cry", "laugh", "sigh", "think", "wink", "blink",
+    "clap", "tilt_head", "stretch", "yawn", "pout", "shy",
+    "shake_head", "move_left", "move_right", "move_forward", "move_backward",
+    "stop"
+};
+
+static void ParseActionDetails(const std::string& body, std::string& action_name, std::string& direction, float& distance) {
+    action_name.clear();
+    direction.clear();
+    distance = 0.0f;
+    if (body.empty()) return;
+
+    // Check JSON format: {...}
+    if (body.front() == '{' && body.back() == '}') {
+        auto extract_json_val = [](const std::string& json, const std::string& key) -> std::string {
+            std::string needle = "\"" + key + "\"";
+            size_t pos = json.find(needle);
+            if (pos == std::string::npos) return "";
+            pos += needle.size();
+            while (pos < json.size() && (json[pos] == ' ' || json[pos] == ':')) pos++;
+            if (pos >= json.size()) return "";
+            if (json[pos] == '"') {
+                size_t end = json.find('"', pos + 1);
+                if (end != std::string::npos) {
+                    return json.substr(pos + 1, end - pos - 1);
+                }
+            } else {
+                size_t end = pos;
+                while (end < json.size() && json[end] != ',' && json[end] != '}' && json[end] != ' ') end++;
+                return json.substr(pos, end - pos);
+            }
+            return "";
+        };
+
+        action_name = extract_json_val(body, "action");
+        if (action_name.empty()) action_name = extract_json_val(body, "name");
+        direction = extract_json_val(body, "direction");
+        std::string dist_str = extract_json_val(body, "distance");
+        if (!dist_str.empty()) {
+            try { distance = std::stof(dist_str); } catch (...) {}
+        }
+        return;
+    }
+
+    // Check comma separated: e.g. "move_left, direction:left, distance:1.5"
+    if (body.find(',') != std::string::npos) {
+        std::stringstream ss(body);
+        std::string segment;
+        bool is_first = true;
+        while (std::getline(ss, segment, ',')) {
+            size_t start = segment.find_first_not_of(" \t");
+            if (start == std::string::npos) continue;
+            size_t end = segment.find_last_not_of(" \t");
+            segment = segment.substr(start, end - start + 1);
+
+            if (is_first) {
+                action_name = segment;
+                is_first = false;
+            } else {
+                size_t col = segment.find(':');
+                if (col != std::string::npos) {
+                    std::string k = segment.substr(0, col);
+                    std::string v = segment.substr(col + 1);
+                    size_t ks = k.find_first_not_of(" \t"), ke = k.find_last_not_of(" \t");
+                    if (ks != std::string::npos) k = k.substr(ks, ke - ks + 1);
+                    size_t vs = v.find_first_not_of(" \t"), ve = v.find_last_not_of(" \t");
+                    if (vs != std::string::npos) v = v.substr(vs, ve - vs + 1);
+
+                    if (k == "direction" || k == "dir") {
+                        direction = v;
+                    } else if (k == "distance" || k == "dist") {
+                        try { distance = std::stof(v); } catch (...) {}
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Check colon separated: e.g. "move_left:left:1.5"
+    if (body.find(':') != std::string::npos) {
+        std::stringstream ss(body);
+        std::string part;
+        if (std::getline(ss, part, ':')) action_name = part;
+        if (std::getline(ss, part, ':')) direction = part;
+        if (std::getline(ss, part, ':')) {
+            try { distance = std::stof(part); } catch (...) {}
+        }
+        return;
+    }
+
+    action_name = body;
+}
+
 
 StreamingSentenceChunker::StreamingSentenceChunker(SentenceChunkerCallbacks callbacks)
     : callbacks_(std::move(callbacks)) {}
@@ -94,19 +239,47 @@ std::streamsize StreamingSentenceChunker::xsputn(const char* s, std::streamsize 
         return n;
     }
 
-    // 4. 动态分块断句算法
-    // - 首句（First Chunk）：门限为 FIRST_CHUNK_MIN_BYTES（15 字节，约 5 个汉字），遇标点即切分送入 TTS，实现首字极速发音；
-    // - 后续句（Subsequent Chunks）：门限提高到 SUBSEQUENT_CHUNK_MIN_BYTES（40 字节，约 13 个汉字），避免断句过细导致听感碎裂。
-    size_t min_chunk_bytes = is_first_sentence_ ? FIRST_CHUNK_MIN_BYTES : SUBSEQUENT_CHUNK_MIN_BYTES;
-    if (buffer_.size() >= min_chunk_bytes && CheckPunctuation(token)) {
-        if (callbacks_.on_sentence_ready) {
-            callbacks_.on_sentence_ready(buffer_);
-            sentences_emitted_++;
-        }
-        buffer_.clear();
-        is_first_sentence_ = false;
-    }
+    // 4. 多模态动作/表情标签流式拦截与剥离 ([ACTION:xxx], (微笑), <action .../> 等)
+    ExtractAndDispatchActionTags();
 
+    // 检查缓冲区尾部是否正在接收未完成的动作标签
+    size_t incomplete_pos = FindIncompleteActionTagStart(buffer_);
+
+    size_t min_chunk_bytes = is_first_sentence_ ? FIRST_CHUNK_MIN_BYTES : SUBSEQUENT_CHUNK_MIN_BYTES;
+
+    if (incomplete_pos != std::string::npos) {
+        // 动作标签尚未闭合，仅对标签前的前缀文本进行断句判断
+        if (incomplete_pos > 0) {
+            std::string prefix = buffer_.substr(0, incomplete_pos);
+            if (prefix.size() >= min_chunk_bytes && CheckPunctuation(prefix)) {
+                size_t start_idx = prefix.find_first_not_of(" \t\r\n");
+                if (start_idx != std::string::npos && start_idx > 0) {
+                    prefix = prefix.substr(start_idx);
+                }
+                if (!prefix.empty() && callbacks_.on_sentence_ready) {
+                    callbacks_.on_sentence_ready(prefix);
+                    sentences_emitted_++;
+                }
+                buffer_.erase(0, incomplete_pos);
+                is_first_sentence_ = false;
+            }
+        }
+    } else {
+        if (buffer_.size() >= min_chunk_bytes && CheckPunctuation(token)) {
+            size_t start_idx = buffer_.find_first_not_of(" \t\r\n");
+            if (start_idx != std::string::npos && start_idx > 0) {
+                buffer_.erase(0, start_idx);
+            }
+            if (!buffer_.empty()) {
+                if (callbacks_.on_sentence_ready) {
+                    callbacks_.on_sentence_ready(buffer_);
+                    sentences_emitted_++;
+                }
+                buffer_.clear();
+                is_first_sentence_ = false;
+            }
+        }
+    }
     return n;
 }
 
@@ -141,6 +314,17 @@ void StreamingSentenceChunker::Flush() {
         in_tool_call_ = false;
         return;
     }
+    // 提取并派发残留的动作标签
+    ExtractAndDispatchActionTags();
+
+    // 去除前导和末尾空字符
+    size_t non_space_start = buffer_.find_first_not_of(" \t\r\n");
+    if (non_space_start == std::string::npos) {
+        buffer_.clear();
+        return;
+    }
+    size_t non_space_end = buffer_.find_last_not_of(" \t\r\n");
+    buffer_ = buffer_.substr(non_space_start, non_space_end - non_space_start + 1);
 
     // 若非工具调用状态且缓冲区残留文本，无条件发送尾句
     if (!buffer_.empty()) {
@@ -151,7 +335,6 @@ void StreamingSentenceChunker::Flush() {
         buffer_.clear();
     }
 }
-
 /**
  * @brief 校验新生成的 token 是否包含中英文自然停顿标点符号
  */
@@ -239,5 +422,276 @@ std::string StreamingSentenceChunker::ExtractToolJson(const std::string& raw) {
 
     return "";
 }
+
+bool StreamingSentenceChunker::TryParseActionTag(
+    const std::string& text,
+    size_t start_pos,
+    size_t& tag_len,
+    std::string& action_name,
+    std::string& direction,
+    float& distance,
+    std::string& raw_tag
+) {
+    if (start_pos >= text.size()) return false;
+
+    auto iequals_prefix = [](const std::string& s, size_t pos, const std::string& prefix) -> bool {
+        if (pos + prefix.size() > s.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            char c1 = std::tolower(static_cast<unsigned char>(s[pos + i]));
+            char c2 = std::tolower(static_cast<unsigned char>(prefix[i]));
+            if (c1 != c2) return false;
+        }
+        return true;
+    };
+
+    // Case 1: '[' ... ']'
+    if (text[start_pos] == '[') {
+        size_t close_pos = text.find(']', start_pos);
+        if (close_pos == std::string::npos) return false;
+
+        std::string inner = text.substr(start_pos + 1, close_pos - start_pos - 1);
+        size_t s = inner.find_first_not_of(" \t\r\n");
+        if (s == std::string::npos) return false;
+        size_t e = inner.find_last_not_of(" \t\r\n");
+        inner = inner.substr(s, e - s + 1);
+
+        bool is_action = false;
+        std::string body;
+        static const std::vector<std::string> kPrefixes = {
+            "ACTION:", "action:", "Action:",
+            "MOTION:", "motion:", "Motion:",
+            "EMOTION:", "emotion:", "Emotion:",
+            "EXPRESSION:", "expression:", "Expression:"
+        };
+
+        for (const auto& p : kPrefixes) {
+            if (inner.size() >= p.size() && iequals_prefix(inner, 0, p)) {
+                is_action = true;
+                body = inner.substr(p.size());
+                size_t bs = body.find_first_not_of(" \t");
+                if (bs != std::string::npos) {
+                    body = body.substr(bs);
+                }
+                break;
+            }
+        }
+
+        if (!is_action) {
+            std::string lower_inner = inner;
+            std::transform(lower_inner.begin(), lower_inner.end(), lower_inner.begin(), [](unsigned char c) {
+                return std::tolower(c);
+            });
+            if (kKnownEnglishActions.find(lower_inner) != kKnownEnglishActions.end()) {
+                is_action = true;
+                body = lower_inner;
+            } else {
+                auto it = kChineseActionMap.find(inner);
+                if (it != kChineseActionMap.end()) {
+                    is_action = true;
+                    body = it->second;
+                }
+            }
+        }
+
+        if (is_action && !body.empty()) {
+            tag_len = close_pos - start_pos + 1;
+            raw_tag = text.substr(start_pos, tag_len);
+            ParseActionDetails(body, action_name, direction, distance);
+            if (action_name.empty()) action_name = body;
+            auto it = kChineseActionMap.find(action_name);
+            if (it != kChineseActionMap.end()) {
+                action_name = it->second;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Case 2: Full-width Chinese parens '（' and '）'
+    static const std::string kFullWidthOpen = "（";
+    static const std::string kFullWidthClose = "）";
+    if (text.compare(start_pos, kFullWidthOpen.size(), kFullWidthOpen) == 0) {
+        size_t content_start = start_pos + kFullWidthOpen.size();
+        size_t close_pos = text.find(kFullWidthClose, content_start);
+        if (close_pos != std::string::npos) {
+            std::string inner = text.substr(content_start, close_pos - content_start);
+            auto it = kChineseActionMap.find(inner);
+            if (it != kChineseActionMap.end()) {
+                tag_len = (close_pos + kFullWidthClose.size()) - start_pos;
+                raw_tag = text.substr(start_pos, tag_len);
+                action_name = it->second;
+                direction = "";
+                distance = 0.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Case 3: Half-width parens '(' ... ')'
+    if (text[start_pos] == '(') {
+        size_t close_pos = text.find(')', start_pos);
+        if (close_pos != std::string::npos) {
+            std::string inner = text.substr(start_pos + 1, close_pos - start_pos - 1);
+            auto it = kChineseActionMap.find(inner);
+            if (it != kChineseActionMap.end()) {
+                tag_len = close_pos - start_pos + 1;
+                raw_tag = text.substr(start_pos, tag_len);
+                action_name = it->second;
+                direction = "";
+                distance = 0.0f;
+                return true;
+            }
+            std::string lower_inner = inner;
+            std::transform(lower_inner.begin(), lower_inner.end(), lower_inner.begin(), [](unsigned char c) {
+                return std::tolower(c);
+            });
+            if (kKnownEnglishActions.find(lower_inner) != kKnownEnglishActions.end()) {
+                tag_len = close_pos - start_pos + 1;
+                raw_tag = text.substr(start_pos, tag_len);
+                action_name = lower_inner;
+                direction = "";
+                distance = 0.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Case 4: Asterisks '*' ... '*'
+    if (text[start_pos] == '*') {
+        size_t close_pos = text.find('*', start_pos + 1);
+        if (close_pos != std::string::npos && close_pos > start_pos + 1) {
+            std::string inner = text.substr(start_pos + 1, close_pos - start_pos - 1);
+            auto it = kChineseActionMap.find(inner);
+            if (it != kChineseActionMap.end()) {
+                tag_len = close_pos - start_pos + 1;
+                raw_tag = text.substr(start_pos, tag_len);
+                action_name = it->second;
+                direction = "";
+                distance = 0.0f;
+                return true;
+            }
+            std::string lower_inner = inner;
+            std::transform(lower_inner.begin(), lower_inner.end(), lower_inner.begin(), [](unsigned char c) {
+                return std::tolower(c);
+            });
+            if (kKnownEnglishActions.find(lower_inner) != kKnownEnglishActions.end()) {
+                tag_len = close_pos - start_pos + 1;
+                raw_tag = text.substr(start_pos, tag_len);
+                action_name = lower_inner;
+                direction = "";
+                distance = 0.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Case 5: XML tag <action name="..."/>
+    if (text.compare(start_pos, 7, "<action") == 0) {
+        size_t close_pos = text.find('>', start_pos);
+        if (close_pos != std::string::npos) {
+            std::string tag_content = text.substr(start_pos, close_pos - start_pos + 1);
+            auto extract_attr = [](const std::string& str, const std::string& attr) -> std::string {
+                size_t p = str.find(attr + "=\"");
+                if (p == std::string::npos) return "";
+                p += attr.size() + 2;
+                size_t end = str.find('"', p);
+                if (end != std::string::npos) return str.substr(p, end - p);
+                return "";
+            };
+            action_name = extract_attr(tag_content, "name");
+            if (action_name.empty()) action_name = extract_attr(tag_content, "action");
+            direction = extract_attr(tag_content, "direction");
+            std::string d_str = extract_attr(tag_content, "distance");
+            if (!d_str.empty()) {
+                try { distance = std::stof(d_str); } catch (...) {}
+            }
+            if (!action_name.empty()) {
+                tag_len = close_pos - start_pos + 1;
+                raw_tag = tag_content;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return false;
+}
+
+bool StreamingSentenceChunker::IsPotentialActionTagStart(const std::string& text, size_t start_pos) {
+    if (start_pos >= text.size()) return false;
+
+    auto iequals_prefix = [](const std::string& s, size_t pos, const std::string& prefix) -> bool {
+        size_t check_len = std::min(s.size() - pos, prefix.size());
+        for (size_t i = 0; i < check_len; ++i) {
+            char c1 = std::tolower(static_cast<unsigned char>(s[pos + i]));
+            char c2 = std::tolower(static_cast<unsigned char>(prefix[i]));
+            if (c1 != c2) return false;
+        }
+        return true;
+    };
+
+    if (text[start_pos] == '[') {
+        size_t close_pos = text.find(']', start_pos);
+        if (close_pos != std::string::npos) return false; // Already closed
+        static const std::vector<std::string> kPrefixes = {
+            "ACTION", "MOTION", "EMOTION", "EXPRESSION"
+        };
+        for (const auto& p : kPrefixes) {
+            if (iequals_prefix(text, start_pos + 1, p)) {
+                return true;
+            }
+        }
+        if (start_pos + 1 == text.size()) return true;
+        return false;
+    }
+
+    if (text.compare(start_pos, 7, "<action") == 0) {
+        if (text.find('>', start_pos) == std::string::npos) return true;
+    }
+
+    return false;
+}
+
+size_t StreamingSentenceChunker::FindIncompleteActionTagStart(const std::string& text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (IsPotentialActionTagStart(text, i)) {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+void StreamingSentenceChunker::ExtractAndDispatchActionTags() {
+    size_t i = 0;
+    while (i < buffer_.size()) {
+        size_t tag_len = 0;
+        std::string action_name;
+        std::string direction;
+        float distance = 0.0f;
+        std::string raw_tag;
+
+        if (TryParseActionTag(buffer_, i, tag_len, action_name, direction, distance, raw_tag)) {
+            if (callbacks_.on_action) {
+                callbacks_.on_action(action_name, raw_tag);
+            }
+            if (callbacks_.on_action_command) {
+                callbacks_.on_action_command(action_name, direction, distance);
+            }
+            buffer_.erase(i, tag_len);
+            if (i == 0) {
+                size_t non_sp = buffer_.find_first_not_of(" \t");
+                if (non_sp != std::string::npos && non_sp > 0) {
+                    buffer_.erase(0, non_sp);
+                }
+            }
+            continue;
+        }
+        i++;
+    }
+}
+
 
 } // namespace audio_agent

@@ -177,6 +177,135 @@ static void TestSentenceChunker() {
     LogPass("StreamingSentenceChunker dynamic thresholds and tool calling passed.");
 }
 
+static void TestMultimodalActionTagStripping() {
+    LogTest("Streaming Multimodal Action Tag Stripping & Event Dispatching");
+
+    std::vector<std::string> emitted_sentences;
+    std::vector<std::pair<std::string, std::string>> actions_received;
+    std::vector<std::tuple<std::string, std::string, float>> action_commands_received;
+
+    SentenceChunkerCallbacks callbacks;
+    callbacks.on_sentence_ready = [&](const std::string& sentence) {
+        emitted_sentences.push_back(sentence);
+    };
+    callbacks.on_action = [&](const std::string& action, const std::string& raw) {
+        actions_received.emplace_back(action, raw);
+    };
+    callbacks.on_action_command = [&](const std::string& action, const std::string& dir, float dist) {
+        action_commands_received.emplace_back(action, dir, dist);
+    };
+    callbacks.is_aborted = []() { return false; };
+
+    StreamingSentenceChunker chunker(std::move(callbacks));
+    std::ostream stream(&chunker);
+
+    // 1. Explicit [ACTION:waving] at beginning
+    stream << "[ACTION:waving] 你好呀，今天天气真不错。";
+    stream.flush();
+    chunker.Flush();
+
+    assert(actions_received.size() == 1);
+    assert(actions_received[0].first == "waving");
+    assert(actions_received[0].second == "[ACTION:waving]");
+    assert(action_commands_received.size() == 1);
+    assert(std::get<0>(action_commands_received[0]) == "waving");
+    for (const auto& s : emitted_sentences) {
+        assert(s.find("[ACTION") == std::string::npos);
+        assert(s.find("waving") == std::string::npos);
+    }
+    assert(!emitted_sentences.empty());
+    assert(emitted_sentences[0].find("你好呀") != std::string::npos);
+
+    // 2. Action with motion parameters: [ACTION:move_left, direction:left, distance:1.5]
+    emitted_sentences.clear();
+    actions_received.clear();
+    action_commands_received.clear();
+    chunker.Reset();
+
+    stream << "好的，马上过去！[ACTION:move_left, direction:left, distance:1.5]";
+    stream.flush();
+    chunker.Flush();
+
+    assert(actions_received.size() == 1);
+    assert(actions_received[0].first == "move_left");
+    assert(action_commands_received.size() == 1);
+    assert(std::get<0>(action_commands_received[0]) == "move_left");
+    assert(std::get<1>(action_commands_received[0]) == "left");
+    assert(std::abs(std::get<2>(action_commands_received[0]) - 1.5f) < 1e-4);
+    for (const auto& s : emitted_sentences) {
+        assert(s.find("[ACTION") == std::string::npos);
+        assert(s.find("move_left") == std::string::npos);
+    }
+
+    // 3. Natural language Chinese action: (微笑) and （点头）
+    emitted_sentences.clear();
+    actions_received.clear();
+    action_commands_received.clear();
+    chunker.Reset();
+
+    stream << "（微笑）很高兴见到你，（点头）请多关照！";
+    stream.flush();
+    chunker.Flush();
+
+    assert(actions_received.size() == 2);
+    assert(actions_received[0].first == "smile");
+    assert(actions_received[1].first == "nod");
+    for (const auto& s : emitted_sentences) {
+        assert(s.find("微笑") == std::string::npos);
+        assert(s.find("点头") == std::string::npos);
+        assert(s.find("（") == std::string::npos);
+        assert(s.find("）") == std::string::npos);
+    }
+
+    // 4. Asterisk action *挥手*
+    emitted_sentences.clear();
+    actions_received.clear();
+    action_commands_received.clear();
+    chunker.Reset();
+
+    stream << "*挥手* 拜拜啦，明天见！";
+    stream.flush();
+    chunker.Flush();
+
+    assert(actions_received.size() == 1);
+    assert(actions_received[0].first == "waving");
+    for (const auto& s : emitted_sentences) {
+        assert(s.find("*") == std::string::npos);
+    }
+
+    // 5. Fragmented streaming token test: "[ACT", "ION:jump", "ing] 哇塞太棒了！"
+    emitted_sentences.clear();
+    actions_received.clear();
+    action_commands_received.clear();
+    chunker.Reset();
+
+    stream << "[ACT";
+    stream.flush();
+    assert(emitted_sentences.empty());
+    assert(actions_received.empty());
+
+    stream << "ION:jump";
+    stream.flush();
+    assert(emitted_sentences.empty());
+    assert(actions_received.empty());
+
+    stream << "ing] 哇塞太棒了！";
+    stream.flush();
+    chunker.Flush();
+
+    assert(actions_received.size() == 1);
+    assert(actions_received[0].first == "jumping");
+    assert(actions_received[0].second == "[ACTION:jumping]");
+    for (const auto& s : emitted_sentences) {
+        assert(s.find("[") == std::string::npos);
+        assert(s.find("jumping") == std::string::npos);
+    }
+    assert(!emitted_sentences.empty());
+    assert(emitted_sentences[0].find("哇塞太棒了") != std::string::npos);
+
+    LogPass("Streaming Multimodal Action Tag Stripping & Event Dispatching passed.");
+}
+
 // -------------------------------------------------------------
 // Test 3: Watchdog and Repetition Detection
 // -------------------------------------------------------------
@@ -1450,6 +1579,8 @@ void RunCoreTestSuites() {
     std::cout << std::endl;
 
     TestSentenceChunker();
+    std::cout << std::endl;
+    TestMultimodalActionTagStripping();
     std::cout << std::endl;
 
     TestWatchdogAndRepetition();

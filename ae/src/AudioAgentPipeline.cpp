@@ -303,6 +303,16 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
     callbacks.on_tool_call = [this](const std::string& tool_json) {
         DispatchAsyncToolCall(tool_json);
     };
+    callbacks.on_action = [this](const std::string& action_name, const std::string& raw_tag) {
+        if (observer_.on_action) {
+            observer_.on_action(action_name, raw_tag);
+        }
+    };
+    callbacks.on_action_command = [this](const std::string& action_name, const std::string& direction, float distance) {
+        if (observer_.on_action_command) {
+            observer_.on_action_command(action_name, direction, distance);
+        }
+    };
     callbacks.is_aborted = [this]() {
         return IsBargeInAborted();
     };
@@ -311,7 +321,7 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
         if (observer_.on_watchdog_fallback) {
             observer_.on_watchdog_fallback("N-gram Repetition Loop");
         }
-        EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt());
+        EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt(), /*force=*/true);
     };
 
     cloud_chunker_ = std::make_unique<StreamingSentenceChunker>(std::move(callbacks));
@@ -321,7 +331,7 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
         if (observer_.on_watchdog_fallback) {
             observer_.on_watchdog_fallback("TTFT 3s Timeout");
         }
-        EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt());
+        EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt(), /*force=*/true);
     });
 }
 
@@ -567,6 +577,16 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
         callbacks.on_tool_call = [this](const std::string& tool_json) {
             DispatchAsyncToolCall(tool_json);
         };
+        callbacks.on_action = [this](const std::string& action_name, const std::string& raw_tag) {
+            if (observer_.on_action) {
+                observer_.on_action(action_name, raw_tag);
+            }
+        };
+        callbacks.on_action_command = [this](const std::string& action_name, const std::string& direction, float distance) {
+            if (observer_.on_action_command) {
+                observer_.on_action_command(action_name, direction, distance);
+            }
+        };
         callbacks.is_aborted = [this]() {
             return IsBargeInAborted();
         };
@@ -575,7 +595,7 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
             if (observer_.on_watchdog_fallback) {
                 observer_.on_watchdog_fallback("N-gram Repetition Loop");
             }
-            EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt());
+            EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt(), /*force=*/true);
         };
 
         StreamingSentenceChunker chunker(std::move(callbacks));
@@ -587,7 +607,7 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
             if (observer_.on_watchdog_fallback) {
                 observer_.on_watchdog_fallback("TTFT 3s Timeout");
             }
-            EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt());
+            EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt(), /*force=*/true);
         });
 
         // 拼接 ChatML Prompt 并触发模型流式生成
@@ -757,14 +777,35 @@ void AudioAgentPipeline::IdleMonitorWorkerLoop() {
     }
 }
 
-void AudioAgentPipeline::EnqueueTtsSentence(std::string sentence) {
-    if (IsBargeInAborted() || sentence.empty()) return;
+void AudioAgentPipeline::EnqueueTtsSentence(std::string sentence, bool force) {
+    if ((!force && IsBargeInAborted()) || sentence.empty()) return;
 
     {
         std::lock_guard<std::mutex> lock(tts_mtx_);
         tts_queue_.push(std::move(sentence));
     }
     tts_cv_.notify_one();
+}
+
+void AudioAgentPipeline::SpeakDirect(const std::string& sentence, const std::string& user_query) {
+    if (sentence.empty()) return;
+
+    abort_flag_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(spoken_mtx_);
+        spoken_text_accumulator_.clear();
+        current_user_query_ = user_query;
+        turn_start_affect_ = GetLastAffectiveState();
+    }
+
+    EnqueueTtsSentence(sentence);
+
+    if (!user_query.empty() && observer_.on_turn_completed) {
+        observer_.on_turn_completed(user_query, sentence, false);
+    }
+    if (!user_query.empty() && observer_.on_turn_completed_affective) {
+        observer_.on_turn_completed_affective(user_query, sentence, false, turn_start_affect_, turn_start_affect_);
+    }
 }
 
 void AudioAgentPipeline::DispatchAsyncToolCall(const std::string& tool_json) {

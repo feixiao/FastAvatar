@@ -263,12 +263,35 @@ void Harness::SubmitQuery(const std::string& query) {
     if (decision.route == ExecutionRoute::LOCAL_MEMORY) {
         MemoryCommandResult res;
         if (memory_handler_->TryHandle(query, res)) {
+            // 同步事实给 pipeline
+            if (res.action == "clear") {
+                pipeline_->ClearFacts();
+            } else if (res.action == "delete") {
+                pipeline_->RemoveFact(res.value);
+            } else if (res.action == "add_fact") {
+                pipeline_->AddFact(res.value);
+            }
             // 同步给 pipeline 运行时内存
             pipeline_->GetMemory().AddTurn(query, res.feedback_speech, false);
-            // 立即送 TTS 播报确认语音
-            pipeline_->SubmitUserQuery(query); // 触发内部状态流转
+            // 立即送 TTS 播报确认语音，绝不二次送入 LLM 认知队列
+            pipeline_->SpeakDirect(res.feedback_speech, query);
             return;
         }
+    }
+
+    // 动作指令 (运动学/桌面宠物动作)
+    if (decision.route == ExecutionRoute::LOCAL_ACTION) {
+        const auto& cmd = decision.arbitration.action_cmd;
+        if (observer_.on_action_command) {
+            observer_.on_action_command(cmd.action_name, cmd.motion.direction, cmd.motion.distance);
+        }
+        if (observer_.on_action) {
+            observer_.on_action(cmd.action_name, std::string("[ACTION:") + cmd.action_name + "]");
+        }
+        std::string feedback = "好的，马上执行。";
+        pipeline_->GetMemory().AddTurn(query, feedback, false);
+        pipeline_->SpeakDirect(feedback, query);
+        return;
     }
 
     // 3. 命中云端大模型慢环 (携带完整多轮对话历史与相关事实)
@@ -332,9 +355,41 @@ bool Harness::LoadMemory() {
 
 void Harness::SetObserver(audio_agent::PipelineObserver observer) {
     observer_ = std::move(observer);
-    if (pipeline_) {
-        pipeline_->SetObserver(observer_);
-    }
+    if (!pipeline_) return;
+
+    audio_agent::PipelineObserver obs = observer_;
+    auto user_on_turn_completed = obs.on_turn_completed;
+    obs.on_turn_completed = [this, user_on_turn_completed](
+        const std::string& user_query,
+        const std::string& assistant_response,
+        bool was_interrupted
+    ) {
+        if (memory_extractor_) {
+            memory_extractor_->EnqueueTurn(user_query, assistant_response, was_interrupted);
+        }
+        if (user_on_turn_completed) {
+            user_on_turn_completed(user_query, assistant_response, was_interrupted);
+        }
+    };
+
+    auto user_on_turn_completed_aff = obs.on_turn_completed_affective;
+    obs.on_turn_completed_affective = [this, user_on_turn_completed_aff](
+        const std::string& user_query,
+        const std::string& assistant_response,
+        bool was_interrupted,
+        const audio_agent::AffectiveState& affect_start,
+        const audio_agent::AffectiveState& affect_end
+    ) {
+        if (evolution_worker_) {
+            std::string active_skill = skill_registry_ ? skill_registry_->MatchTrigger(user_query) : "";
+            evolution_worker_->EnqueueTurn(user_query, assistant_response, was_interrupted, affect_start, affect_end, active_skill);
+        }
+        if (user_on_turn_completed_aff) {
+            user_on_turn_completed_aff(user_query, assistant_response, was_interrupted, affect_start, affect_end);
+        }
+    };
+
+    pipeline_->SetObserver(std::move(obs));
 }
 
 } // namespace avatar_harness

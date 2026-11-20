@@ -330,17 +330,75 @@ void TestHarnessEndToEnd() {
     ASSERT_FALSE(core_facts.empty());
     ASSERT_EQ(core_facts[0], "用户习惯使用耳机播报");
 
+    std::string last_tts_sentence;
+    std::string completed_query;
+    std::string completed_response;
+    std::string action_name_rec;
+    std::string action_dir_rec;
+    float action_dist_rec = 0.0f;
+
+    audio_agent::PipelineObserver obs;
+    obs.on_tts_sentence_start = [&](const std::string& s) {
+        last_tts_sentence = s;
+    };
+    obs.on_turn_completed = [&](const std::string& q, const std::string& a, bool) {
+        completed_query = q;
+        completed_response = a;
+    };
+    obs.on_action_command = [&](const std::string& act, const std::string& dir, float dist) {
+        action_name_rec = act;
+        action_dir_rec = dir;
+        action_dist_rec = dist;
+    };
+    harness->SetObserver(obs);
+
     bool started = harness->Start();
     ASSERT_TRUE(started);
 
-    // 1. 口语记忆指令提交
+    auto wait_until = [](std::function<bool()> pred, int timeout_ms = 500) {
+        auto start = std::chrono::steady_clock::now();
+        while (!pred()) {
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start).count() > timeout_ms) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    // 1. 口语显式记忆指令提交 ("记住我喜欢喝冰美式")
+    harness->SubmitQuery("记住我喜欢喝冰美式");
+    ASSERT_EQ(harness->GetMemoryStore()->GetProfile("preference", "drink"), "冰美式");
+    wait_until([&]() { return !last_tts_sentence.empty(); });
+    // 验证立即直出 TTS 播报安抚确认话术，而非重入 LLM 幻觉
+    ASSERT_EQ(last_tts_sentence, "好的，我记下了，您喜欢喝冰美式。");
+    ASSERT_EQ(completed_response, "好的，我记下了，您喜欢喝冰美式。");
+
+    // 2. 运动学动作指令路由 ("向左移动两步")
+    last_tts_sentence.clear();
+    harness->SubmitQuery("向左移动两步");
+    wait_until([&]() { return !last_tts_sentence.empty(); });
+    ASSERT_EQ(action_name_rec, "move_left");
+    ASSERT_EQ(action_dir_rec, "left");
+    ASSERT_TRUE(std::abs(action_dist_rec - (-35.0f)) < 1e-4);
+    ASSERT_EQ(last_tts_sentence, "好的，马上执行。");
+
+    // 3. 显式记忆清空指令 ("清除所有记忆")
+    last_tts_sentence.clear();
+    harness->SubmitQuery("清除所有记忆");
+    wait_until([&]() { return !last_tts_sentence.empty(); });
+    ASSERT_EQ(last_tts_sentence, "好的，所有记忆已为您彻底清空。");
+    ASSERT_TRUE(harness->GetMemoryStore()->GetProfile("preference", "drink").empty());
+    ASSERT_TRUE(harness->GetPipeline()->GetAllFacts().empty());
+
+    // 4. 重新记录并验证持久化
     harness->SubmitQuery("记住我喜欢喝冰美式");
     ASSERT_EQ(harness->GetMemoryStore()->GetProfile("preference", "drink"), "冰美式");
 
-    // 2. 模拟打断 Barge-in
+    // 5. 模拟打断 Barge-in
     harness->TriggerBargeIn();
 
-    // 3. 停止并保存
+    // 6. 停止并保存
     harness->Stop();
 
     // 验证落盘文件包含新加的偏好
@@ -349,7 +407,6 @@ void TestHarnessEndToEnd() {
         reloaded.Load();
         ASSERT_EQ(reloaded.GetProfile("preference", "drink"), "冰美式");
     }
-
     fs::remove_all(test_dir);
     std::cout << "[PASS] Harness End-to-End passed." << std::endl;
 }
@@ -388,6 +445,27 @@ void TestHarnessCApi() {
     harness_stop(handle);
     harness_destroy(handle);
 
+
+    // 验证 C ABI ae_chunker 动作标签剥离与事件派发
+    std::string chunk_sent;
+    std::string chunk_act;
+    auto* chunker = ae_chunker_create(
+        [](const char* s, void* u) { *static_cast<std::string*>(u) = s; },
+        nullptr,
+        &chunk_sent
+    );
+    ae_chunker_set_action_cb(
+        chunker,
+        [](const char* name, const char*, float, void* u) { *static_cast<std::string*>(u) = name; },
+        &chunk_act
+    );
+    std::string test_tok = "[ACTION:waving] 你好呀！";
+    ae_chunker_push(chunker, test_tok.c_str(), test_tok.size());
+    ae_chunker_flush(chunker);
+    ASSERT_EQ(chunk_act, "waving");
+    ASSERT_TRUE(chunk_sent.find("你好呀") != std::string::npos);
+    ASSERT_TRUE(chunk_sent.find("[ACTION") == std::string::npos);
+    ae_chunker_destroy(chunker);
     fs::remove_all(test_dir);
     std::cout << "[PASS] Pure C-API passed." << std::endl;
 }

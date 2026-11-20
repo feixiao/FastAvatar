@@ -98,7 +98,10 @@ public:
     // Get L1 active dialogue history
     std::vector<DialogueTurn> GetActiveTurns() const;
 
-    const std::string& GetSystemPrompt() const { return system_prompt_; }
+    std::string GetSystemPrompt() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return system_prompt_;
+    }
     void SetSystemPrompt(std::string system_prompt) {
         std::lock_guard<std::mutex> lock(mtx_);
         system_prompt_ = std::move(system_prompt);
