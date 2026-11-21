@@ -49,7 +49,9 @@ set(AE_SOURCES
     src/CharacterRegistry.cpp
     src/Harness.cpp
     src/ae_c_api.cpp
+    src/HttpLlmEngine.cpp
     src/platform/PosixFileSystem.cpp
+    src/platform/PosixHttpClient.cpp
 )
 
 # Optional Oboe support for Android

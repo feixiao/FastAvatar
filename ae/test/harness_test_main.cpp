@@ -21,6 +21,8 @@
 #include "harness_c_api.h"
 #include "platform/PosixFileSystem.hpp"
 #include "platform/MockHttpClient.hpp"
+#include "platform/PosixHttpClient.hpp"
+#include "HttpLlmEngine.hpp"
 
 namespace fs = std::filesystem;
 using namespace avatar_harness;
@@ -892,6 +894,69 @@ void TestHonchoAffectiveProfileAndEvolutionWorker() {
     fs::remove_all(test_dir);
     std::cout << "[PASS] Honcho Affective Profile & EvolutionWorker passed." << std::endl;
 }
+void TestPosixHttpClientAndHttpLlmEngine() {
+    std::cout << "\n=== Running Test: PosixHttpClient & HttpLlmEngine ===" << std::endl;
+
+    // 1. URL parsing test
+    auto p1 = PosixHttpClient::ParseUrl("http://127.0.0.1:1234/v1/chat/completions");
+    ASSERT_TRUE(p1.valid);
+    ASSERT_EQ(p1.host, "127.0.0.1");
+    ASSERT_EQ(p1.port, 1234);
+    ASSERT_EQ(p1.path, "/v1/chat/completions");
+
+    auto p2 = PosixHttpClient::ParseUrl("http://localhost:11434");
+    ASSERT_TRUE(p2.valid);
+    ASSERT_EQ(p2.host, "localhost");
+    ASSERT_EQ(p2.port, 11434);
+    ASSERT_EQ(p2.path, "/");
+
+    auto p3 = PosixHttpClient::ParseUrl("http://[::1]:8080/api");
+    ASSERT_TRUE(p3.valid);
+    ASSERT_EQ(p3.host, "::1");
+    ASSERT_EQ(p3.port, 8080);
+
+    auto p4 = PosixHttpClient::ParseUrl("invalid-schema://foo");
+    ASSERT_FALSE(p4.valid);
+
+    // 2. HttpLlmEngine with Mock HTTP Client
+    auto mock_http = std::make_shared<MockHttpClient>();
+    mock_http->SetMockTokens({"嗨", "！", "我是", "小炽", "，", "准备", "出发", "！[ACTION:jumping]"});
+
+    audio_agent::HttpLlmConfig cfg;
+    cfg.base_url = "http://127.0.0.1:1234/v1";
+    cfg.model = "qwen2.5-1.5b-instruct";
+    cfg.fallback_to_rules = true;
+
+    audio_agent::HttpLlmEngine engine(mock_http, cfg);
+    std::ostringstream ss;
+    std::string prompt = "<|im_start|>system\n你是小炽。<|im_end|>\n<|im_start|>user\n你好<|im_end|>\n<|im_start|>assistant\n";
+    engine.ResponseStream(prompt, &ss);
+
+    std::string resp = ss.str();
+    ASSERT_TRUE(!resp.empty());
+    ASSERT_TRUE(resp.find("小炽") != std::string::npos);
+
+    // 3. Fallback rule generation across multiple turns
+    audio_agent::HttpLlmConfig offline_cfg;
+    offline_cfg.base_url = "http://127.0.0.1:9999/v1"; // unreachable
+    offline_cfg.fallback_to_rules = true;
+    auto dead_http = std::make_shared<PosixHttpClient>(100);
+    audio_agent::HttpLlmEngine fallback_engine(dead_http, offline_cfg);
+
+    std::ostringstream ss_greet;
+    fallback_engine.ResponseStream("<|im_start|>user\n你好<|im_end|>\n", &ss_greet);
+    ASSERT_TRUE(ss_greet.str().find("小炽") != std::string::npos);
+    ASSERT_TRUE(ss_greet.str().find("你好") != std::string::npos || ss_greet.str().find("哈喽") != std::string::npos);
+
+    std::ostringstream ss_name;
+    fallback_engine.ResponseStream("<|im_start|>user\n怎么称呼<|im_end|>\n", &ss_name);
+    ASSERT_TRUE(ss_name.str().find("叫我小炽") != std::string::npos || ss_name.str().find("小炽") != std::string::npos);
+
+    // Different queries yield different replies
+    ASSERT_TRUE(ss_greet.str() != ss_name.str());
+
+    std::cout << "[PASS] PosixHttpClient & HttpLlmEngine passed." << std::endl;
+}
 
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
@@ -910,6 +975,7 @@ void RunHarnessTestSuites() {
     TestEmotionPerceptorAndProsodyFusion();
     TestSkillDynamicPatchAndCuratorRollback();
     TestHonchoAffectiveProfileAndEvolutionWorker();
+    TestPosixHttpClientAndHttpLlmEngine();
 
-    std::cout << "\nALL 12 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 13 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

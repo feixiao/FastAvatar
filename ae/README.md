@@ -297,11 +297,13 @@ flowchart LR
 | [ae/include/CpuAffinity.hpp](include/CpuAffinity.hpp) | CPU 异构核心拓扑探测与大核线程绑定 | [ae/src/CpuAffinity.cpp](src/CpuAffinity.cpp) |
 | [ae/include/WatchdogAndRepetition.hpp](include/WatchdogAndRepetition.hpp) | TTFT 延时看门狗与 N-gram 重复幻觉检测 | [ae/src/WatchdogAndRepetition.cpp](src/WatchdogAndRepetition.cpp) |
 | [ae/include/platform/](include/platform/) | 跨平台纯虚抽象接口 (`IFileSystem`, `IHttpClient`, `IAudioDevice`) | [ae/src/platform/PosixFileSystem.cpp](src/platform/PosixFileSystem.cpp) |
+| [ae/include/platform/PosixHttpClient.hpp](include/platform/PosixHttpClient.hpp) | 原生 POSIX Socket HTTP/SSE 客户端（支持 Chunked 解码与瞬时打断） | [ae/src/platform/PosixHttpClient.cpp](src/platform/PosixHttpClient.cpp) |
+| [ae/include/HttpLlmEngine.hpp](include/HttpLlmEngine.hpp) | 真实神经大模型流式推理引擎 (直连 LM Studio / Ollama / vLLM) | [ae/src/HttpLlmEngine.cpp](src/HttpLlmEngine.cpp) |
 | [ae/include/EmotionPerceptor.hpp](include/EmotionPerceptor.hpp) | 多模态流式情绪感知前端（声学韵律+文本+行为融合） | [ae/src/EmotionPerceptor.cpp](src/EmotionPerceptor.cpp) |
 | [ae/include/EmotionTypes.hpp](include/EmotionTypes.hpp) | 情绪状态定义与声学特征结构体 (`AffectiveState` 等) | Header-only |
 | [ae/include/SkillRegistry.hpp](include/SkillRegistry.hpp) | 渐进式技能注册表与防劣化策展器 (`SkillCurator`) | [ae/src/SkillRegistry.cpp](src/SkillRegistry.cpp) |
 | [ae/include/EvolutionWorker.hpp](include/EvolutionWorker.hpp) | 异步自进化守护线程（技能蒸馏与画像提炼） | [ae/src/EvolutionWorker.cpp](src/EvolutionWorker.cpp) |
-| [ae/cli/main.cpp](cli/main.cpp) | 终端交互式命令行伴侣 (Text-only / Audio REPL) | 独立可执行程序 (`ae_cli`) |
+| [ae/cli/main.cpp](cli/main.cpp) | 终端交互式命令行伴侣 (支持真实神经大模型 / 纯文字 / 音频硬件 REPL) | 独立可执行程序 (`ae_cli`) |
 | [ae/docs/self-evolving-emotion-architecture.md](docs/self-evolving-emotion-architecture.md) | Hermes 对齐自进化与流式情绪感知系统架构规范 | 设计规范文档 |
 | [ae/docs/harness-architecture.md](docs/harness-architecture.md) | Harness 架构设计（所有权 / 线程模型 / 失败语义 / 已知缺陷） | 设计文档 |
 
