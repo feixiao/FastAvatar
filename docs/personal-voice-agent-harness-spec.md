@@ -69,7 +69,7 @@ flowchart LR
    * **移动端（Android）**：优先使用 Google Oboe（AAudio 流），将输入与输出流绑定至同一个 `VoiceCommunication` 模式音频会话，强制底层音频 HAL 将下行播放缓冲区的数字信号实时旁路（Loopback）给片上硬件 DSP/aDSP 芯片执行声学回声消除。
    * **桌面端（macOS）**：启用 `AVAudioEngine` 或 CoreAudio 的 `VoiceProcessing` 聚合音频模式，调用 Apple 芯片内置的硬件级 AEC 与降噪单元。
 2. **轻量软件 AEC3 兜底**：
-   * 针对部分 Android 硬件 AEC 失效或蓝牙耳机（Bluetooth A2DP/HFP）声学时延动态漂移的场景，在 C++ 音频管线入口按需挂载剥离的 `webrtc-audio-processing`（约 1.5MB 纯 C++ 算法库，完全剔除 WebRTC 复杂网络栈）。通过延迟估计器动态对齐下行 TTS 帧与上行麦克风帧，彻底滤除自激回声。
+   * 针对部分 Android 硬件 AEC 失效或蓝牙耳机（Bluetooth A2DP/HFP）声学时延动态漂移的场景，在 C++ 音频管线入口按需挂载剥离的纯算法回声消除库（约 1.5MB 纯 C++ 算法库，完全剔除复杂网络栈）。通过延迟估计器动态对齐下行 TTS 帧与上行麦克风帧，彻底滤除自激回声。
 
 ### 2.2 语义轮次检测（EOU）与双级打断仲裁状态机
 
@@ -189,7 +189,7 @@ flowchart TB
 | 架构分层 | Android 移动端 (如 Pixel 10) | macOS 桌面端 (Apple Silicon) | Linux 边缘 / 车载 / 桌面端 |
 | :--- | :--- | :--- | :--- |
 | **系统常驻宿主** | `VoiceInteractionService` + 硬件唤醒中断 | `LaunchAgent` 守护进程 + 菜单栏常驻 | `systemd` 用户级服务 + D-Bus 总线 |
-| **全双工音频与 AEC** | Google Oboe (`VoiceCommunication` 硬件 AEC + webrtc-audio-processing 兜底) | `AVAudioEngine` (`VoiceProcessing` 硬件 AEC 与降噪) | PipeWire (`module-echo-cancel` WebRTC 模块) |
+| **全双工音频与 AEC** | Google Oboe (`VoiceCommunication` 硬件 AEC + 软件 AEC3 兜底) | `AVAudioEngine` (`VoiceProcessing` 硬件 AEC 与降噪) | PipeWire (`module-echo-cancel` 声学回声消除模块) |
 | **流式语音感知与合成** | `sherpa-onnx` Native (Silero VAD + KWS + Paraformer + Kokoro/VITS) | `sherpa-onnx` (可接入 CoreML / ANE 神经加速) | `sherpa-onnx` (ONNX Runtime ARM NEON / CUDA) |
 | **端侧大模型引擎** | MNN-LLM (CPU KleidiAI / OpenCL / Vulkan) 或 LiteRT-LM | MLX / llama.cpp (Metal GPU 统一内存零拷贝) | MNN-LLM 或 llama.cpp (Vulkan / CUDA) |
 | **系统工具沙箱** | Android AppFunctions (原生 MCP) + Intent | 本地 MCP Server + macOS AppIntents / Shortcuts | 本地 MCP Server + 受控 Shell + `gdbus` |
@@ -197,9 +197,9 @@ flowchart TB
 
 ---
 
-## 4. 去 WebRTC 化的极简端云协同架构
+## 4. 极简端云协同架构
 
-彻底废弃高耗电、建连繁琐且弱网抖动的 WebRTC 音视频传输栈。声学管线完全在端侧闭环，端云协同全部收敛为**单通道 gRPC 双向流（基于 HTTP/2 或 HTTP/3 QUIC）**。
+声学管线完全在端侧闭环，端云协同全部收敛为**单通道 gRPC 双向流（基于 HTTP/2 或 HTTP/3 QUIC）**。
 
 ```mermaid
 sequenceDiagram
@@ -242,28 +242,6 @@ sequenceDiagram
    * 若远端 gRPC 连接因弱网在 400ms 内未返回首包 Token，端侧判定超时并无缝切换至手机本地伴生小模型；
    * 针对已识别的高耗时远端推理，端侧小模型先行合成一句简短承接语，利用 1.5 秒的发声窗口完全掩盖网络往返延迟。
 
-### 4.2 技术选型辩证：WebRTC / LiveKit 的核心价值与不可替代业务场景
-
-> 深入评估报告详见：[`docs/webrtc-livekit-vs-grpc-transport.md`](webrtc-livekit-vs-grpc-transport.md)。
-
-尽管 FastAvatar 在个人专属伴生体场景下坚定执行“去 WebRTC 化”，但这并不意味着 WebRTC / LiveKit 失去价值。相反，在以下五大核心业务场景下，**WebRTC（尤其是 LiveKit SFU 架构）是业界无可替代的唯一工业标准**：
-
-1. **原生端到端 Speech-to-Speech 大模型（如 OpenAI Realtime / Gemini 2.0 Live）**：
-   * 模型无分立的 ASR/TTS 阶段，直接输入/输出连续声学 Token（捕捉语气、哭腔、呼吸与情绪）；
-   * 原始双向音频流传输必须依赖 WebRTC 的 RTP over UDP + 动态 Jitter Buffer，TCP 队头阻塞在此类场景下会导致秒级不可恢复卡顿。
-2. **零安装 Web 浏览器端与超轻量 IoT 设备（Thin Clients & Web SDK）**：
-   * 网页端 AI 客服 / AI 面试官：用户通过浏览器直接语音交互，免除几百兆原生运行时安装；
-   * 低成本 MCU 硬件（如 ESP32-S3、智能门铃）：芯片 RAM 仅数兆，无法在本地运行神经网络，必须由云端 LiveKit Agent Worker 全托管 VAD/ASR/LLM/TTS。
-3. **多人多轨协同会议与虚拟空间（Multi-Party Collaboration & Spatial Audio）**：
-   * N 对 N 的多人会议（AI 参会同传、狼人杀法官、空间音频）：单连接点对点 gRPC 无法处理复杂的发布-订阅（Pub/Sub）多音轨矩阵，必须依赖 LiveKit SFU 实施音轨选择性转发与声纹隔离。
-4. **云端渲染的高拟真 3D/2.5D 数字人（Cloud-Rendered Video Avatars）**：
-   * 虚幻引擎 5（Pixel Streaming）等云端渲染数字人包含 1080P/4K 视频流，必须依赖 RTP 协议的 PTS 时间戳在传输层实现硬性**音画同步（Lip-Sync 唇形对齐）**，并依托 GCC/BWE 动态拥塞降码率。
-5. **企业级严苛防火墙穿透与极端弱网对抗（NAT Traversal & QoS）**：
-   * 依托 ICE/STUN/TURN 协议族保证对称型 NAT 与专网 99.9% 连通率，结合 FEC（前向纠错）在 30% 丢包下无需重传即时还原音频。
-
-**技术选型决策准则**：
-* **个人设备、端侧具备算力、追求极致省电/隐私/断网可用** ➔ **坚持 FastAvatar 路线（端侧 C++ + gRPC 文本流）**；
-* **网页免装、低算力硬件、原生音频 Omni 模型、多人协同会议、云端渲染视频** ➔ **坚决引入 WebRTC + LiveKit 基础设施**。
 ---
 
 ## 5. 三层记忆架构与跨端闲时整固（Tiered Memory & Consolidation）

@@ -7,7 +7,6 @@
 > • ⚡️ [《02 个人语音助手 Harness 与跨端端云架构设计规范》](personal-voice-agent-harness-spec.md)  
 > • 📱 [《03 Avatar 端侧系统架构与组件技术说明规范》](edge-client-architecture.md)  
 > • 🛡️ [《04 AI 模型与 Agent 能力评估与生产护栏规范》](ai-eval-and-guardrails-spec.md)  
-> • 🌐 [《AI Agent 通信协议评估报告：WebRTC / LiveKit vs gRPC 决策矩阵》](webrtc-livekit-vs-grpc-transport.md)
 
 ---
 

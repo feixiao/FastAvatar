@@ -64,14 +64,11 @@ endif()
 # 1. Static library (ideal for Go cgo static linking)
 add_library(ae_static STATIC ${AE_SOURCES})
 set_target_properties(ae_static PROPERTIES OUTPUT_NAME "ae")
-add_library(audio_agent_static ALIAS ae_static)
 
 # 2. Shared library (.dylib / .so)
 add_library(ae SHARED ${AE_SOURCES})
 set_target_properties(ae PROPERTIES OUTPUT_NAME "ae")
 
-# Also produce audio_agent shared library for existing dynamic loaders
-add_library(audio_agent SHARED ${AE_SOURCES})
 
 # 3. Unified Unit Test Executable (25 Test Suites)
 add_executable(ae_test
@@ -95,18 +92,15 @@ add_executable(ae_cli
 
 if(ANDROID)
     target_link_libraries(ae android log OpenSLES)
-    target_link_libraries(audio_agent android log OpenSLES)
     target_link_libraries(ae_test android log OpenSLES)
     target_link_libraries(ae_cli android log OpenSLES)
     if(oboe_FOUND)
         target_link_libraries(ae oboe::oboe)
-        target_link_libraries(audio_agent oboe::oboe)
         target_link_libraries(ae_cli oboe::oboe)
     endif()
 elseif(APPLE)
     # macOS CoreAudio / AudioToolbox support
     target_link_libraries(ae "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
-    target_link_libraries(audio_agent "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_test "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_bench "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_cli "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")

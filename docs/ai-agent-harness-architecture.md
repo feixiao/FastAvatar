@@ -115,7 +115,7 @@ flowchart TB
    * **仲裁原则**：若端侧意图短路器判定命中系统指令（如“把空调开到24度”），端侧立即接管硬件执行与播报反馈；当云端大模型的推流数据在 500ms 后到达时，端侧通信层**静默排空丢弃（Drain & Discard）**，杜绝双重发音与状态冲突。
 2. **端云级联打断熔断（Cascade Cancellation Propagation）**：
    * 当车主在 Agent 播报过程中突然说话，端侧声学管线在 **< 5ms** 内标记打断、瞬时清空本地扬声器 Buffer；
-   * 同时通过 WebRTC DataChannel / 高优先级 gRPC 通道向云端发送 `INTERRUPT` 信号；
+   * 同时通过高优先级 gRPC 通道向云端发送 `INTERRUPT` 信号；
    * 云侧 Harness 收到信令后，**毫秒级强杀正在生成的 LLM 推理线程，并关闭下游流式 TTS 音频流**，阻止算力与网络带宽浪费。
 3. **自适应阶梯退化矩阵（Adaptive Fallback Matrix）**：
    * 车载运行环境面对地库、深山、过隧道的常态化网络抖动与断连：

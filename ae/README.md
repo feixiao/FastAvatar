@@ -311,7 +311,7 @@ flowchart LR
 在仓库根目录下执行：
 
 ```bash
-# 1. 编译 ae 库 (同时输出 libae.a, libae.dylib 以及兼容别名 libaudio_agent.dylib)
+# 1. 编译 ae 库 (同时输出 libae.a, libae.dylib)
 make ae-build
 
 # 2. 执行 ae 统一测试套件 (包含 18 组核心声学测试 + 12 组认知记忆与自进化技能测试，共 30 组)

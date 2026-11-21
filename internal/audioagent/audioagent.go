@@ -2,7 +2,7 @@ package audioagent
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../ae/include
-#cgo LDFLAGS: -L${SRCDIR}/../../ae/build -laudio_agent -Wl,-rpath,${SRCDIR}/../../ae/build
+#cgo LDFLAGS: -L${SRCDIR}/../../ae/build -lae -Wl,-rpath,${SRCDIR}/../../ae/build
 #include "audio_agent.h"
 #include <stdlib.h>
 */
