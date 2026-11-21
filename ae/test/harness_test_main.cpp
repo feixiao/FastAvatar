@@ -632,6 +632,28 @@ void TestCharacterRegistryAndSoulEngine() {
     ASSERT_EQ(match_aqua, "aquarius_entp");
     std::string match_taurus = registry.MatchTrigger("呼叫金牛");
     ASSERT_EQ(match_taurus, "taurus_istj");
+    // 2.1 智能角色解析测试 (序号、名称、ID、关键词模糊匹配)
+    CharacterManifest resolved;
+    ASSERT_TRUE(registry.ResolveCharacter("浅汐", resolved));
+    ASSERT_EQ(resolved.id, "pisces_infj");
+
+    ASSERT_TRUE(registry.ResolveCharacter("大白", resolved));
+    ASSERT_EQ(resolved.id, "baymax");
+
+    ASSERT_TRUE(registry.ResolveCharacter("1", resolved));
+    ASSERT_TRUE(!resolved.id.empty());
+
+    ASSERT_TRUE(registry.ResolveCharacter("2", resolved));
+    ASSERT_TRUE(!resolved.id.empty());
+
+    ASSERT_TRUE(registry.ResolveCharacter("pisces_infj", resolved));
+    ASSERT_EQ(resolved.id, "pisces_infj");
+
+    ASSERT_TRUE(registry.ResolveCharacter("aries", resolved));
+    ASSERT_EQ(resolved.id, "aries_enfp");
+
+    ASSERT_FALSE(registry.ResolveCharacter("non_existent_xyz", resolved));
+    ASSERT_FALSE(registry.ResolveCharacter("9999", resolved));
 
     // 3. 端侧 3B 小模型专属交互协议与微规则测试
     // 3.1 情绪扫描协议 (用户表达疲惫/难过)

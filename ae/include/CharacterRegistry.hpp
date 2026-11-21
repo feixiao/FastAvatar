@@ -81,6 +81,14 @@ public:
      * @brief 获取已注册的角色总数
      */
     size_t GetCharacterCount() const;
+    /**
+     * @brief 智能解析用户指定的角色（支持 1-based 序号、精确 ID、全名、别名/触发词或子串模糊匹配）
+     * @param query 用户输入的字符串 (如 "2", "浅汐", "双鱼", "pisces_infj")
+     * @param out_character 成功匹配时输出角色元数据
+     * @return 成功解析返回 true，否则返回 false
+     */
+    bool ResolveCharacter(const std::string& query, CharacterManifest& out_character) const;
+
 
     /**
      * @brief 匹配用户口语中是否包含某个角色的触发词
@@ -128,6 +136,7 @@ private:
     mutable std::mutex mutex_;
     std::shared_ptr<IFileSystem> fs_;
     std::unordered_map<std::string, CharacterManifest> characters_;
+    std::vector<std::string> character_order_;
     std::string last_scanned_dir_;
 };
 

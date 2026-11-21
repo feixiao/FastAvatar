@@ -84,7 +84,7 @@ void PrintBanner(const std::string& persona_name, const std::string& persona_id,
                   << " (未连接到 127.0.0.1:1234/11434, 启动 LM Studio 或 Ollama 即可实时生成)\n";
     }
     std::cout << "  命令提示: " << COLOR_WHITE << "/help" << COLOR_RESET << " 查看命令, "
-              << COLOR_WHITE << "/switch <id>" << COLOR_RESET << " 切换人设, "
+              << COLOR_WHITE << "/switch <编号|ID|名称>" << COLOR_RESET << " 切换人设, "
               << COLOR_WHITE << "/chars" << COLOR_RESET << " 角色列表, "
               << COLOR_WHITE << "/facts" << COLOR_RESET << " 查看记忆, "
               << COLOR_WHITE << "/status" << COLOR_RESET << " 系统状态, "
@@ -95,7 +95,7 @@ void PrintBanner(const std::string& persona_name, const std::string& persona_id,
 void PrintHelp() {
     std::cout << COLOR_BOLD << "【可用终端斜杠命令】" << COLOR_RESET << "\n";
     std::cout << "  " << COLOR_CYAN << "/help" << COLOR_RESET << "              显示此帮助信息\n";
-    std::cout << "  " << COLOR_CYAN << "/switch <id>" << COLOR_RESET << "       切换角色人设 (例如: /switch aries_enfp)\n";
+    std::cout << "  " << COLOR_CYAN << "/switch <编号|ID|名称>" << COLOR_RESET << "  切换角色人设 (例如: /switch 2, /switch 浅汐, /switch aries_enfp)\n";
     std::cout << "  " << COLOR_CYAN << "/chars" << COLOR_RESET << "             列出所有已装载的角色灵魂 (ID/星座/MBTI/音色)\n";
     std::cout << "  " << COLOR_CYAN << "/skills" << COLOR_RESET << "            列出所有已装载的外部技能\n";
     std::cout << "  " << COLOR_CYAN << "/facts, /memory" << COLOR_RESET << "    查看当前沉淀的长效事实记忆库\n";
@@ -169,7 +169,7 @@ int main(int argc, char* argv[]) {
             skills_dir = argv[++i];
         } else if ((arg == "-m" || arg == "--memory") && i + 1 < argc) {
             memory_file = argv[++i];
-        } else if (arg == "--list-chars") {
+        } else if (arg == "--list-chars" || arg == "--chars") {
             list_chars_only = true;
         } else if (arg == "--list-skills") {
             list_skills_only = true;
@@ -239,35 +239,43 @@ int main(int argc, char* argv[]) {
 
     // Switch to initial persona if specified
     if (!initial_persona.empty()) {
-        pipeline->GetPersonaManager().SetActiveSlot(initial_persona);
+        avatar_harness::CharacterManifest resolved_char;
+        if (harness->GetCharacterRegistry()->ResolveCharacter(initial_persona, resolved_char)) {
+            pipeline->GetPersonaManager().SetActiveSlot(resolved_char.id);
+        } else {
+            pipeline->GetPersonaManager().SetActiveSlot(initial_persona);
+        }
     }
 
     // Handle listing flags
     if (list_chars_only) {
         auto chars = harness->GetCharacterRegistry()->GetAllCharacters();
         std::cout << COLOR_BOLD << "已注册的角色列表 (" << chars.size() << " 个):\n" << COLOR_RESET;
-        std::cout << "--------------------------------------------------------------------------------------\n";
-        std::cout << std::left << std::setw(16) << "ID"
+        std::cout << "------------------------------------------------------------------------------------------------\n";
+        std::cout << std::left << std::setw(6) << "序号"
+                  << std::setw(16) << "ID"
                   << std::setw(6) << "Badge"
                   << std::setw(24) << "Name"
                   << std::setw(22) << "Voice"
                   << std::setw(8) << "Rate"
                   << "Triggers\n";
-        std::cout << "--------------------------------------------------------------------------------------\n";
-        for (const auto& c : chars) {
+        std::cout << "------------------------------------------------------------------------------------------------\n";
+        for (size_t i = 0; i < chars.size(); ++i) {
+            const auto& c = chars[i];
             std::string trigs;
             for (size_t k = 0; k < c.triggers.size() && k < 4; ++k) {
                 if (k > 0) trigs += ", ";
                 trigs += c.triggers[k];
             }
-            std::cout << std::left << std::setw(16) << c.id
+            std::cout << std::left << std::setw(6) << ("[" + std::to_string(i + 1) + "]")
+                      << std::setw(16) << c.id
                       << std::setw(6) << c.badge
                       << std::setw(24) << c.name
                       << std::setw(22) << c.voice_tag
                       << std::setw(8) << std::fixed << std::setprecision(2) << c.speech_rate
                       << trigs << "\n";
         }
-        std::cout << "--------------------------------------------------------------------------------------\n";
+        std::cout << "------------------------------------------------------------------------------------------------\n";
         return 0;
     }
 
@@ -393,10 +401,14 @@ int main(int argc, char* argv[]) {
             continue;
         } else if (line == "/chars") {
             auto chars = harness->GetCharacterRegistry()->GetAllCharacters();
-            std::cout << COLOR_BOLD << "当前已装载的角色清单:\n" << COLOR_RESET;
-            for (const auto& c : chars) {
-                std::cout << "  - " << c.badge << " " << COLOR_GREEN << c.name << COLOR_RESET 
-                          << " [" << c.id << "] " << c.description << "\n";
+            std::cout << COLOR_BOLD << "当前已装载的角色清单 (输入 /switch <编号|ID|名称> 快速切换):\n" << COLOR_RESET;
+            for (size_t i = 0; i < chars.size(); ++i) {
+                const auto& c = chars[i];
+                bool is_active = (c.id == active_char_id);
+                std::cout << "  [" << (i + 1) << "] " << c.badge << " " << COLOR_GREEN << c.name << COLOR_RESET 
+                          << " [" << c.id << "]"
+                          << (is_active ? (std::string(" ") + COLOR_YELLOW + "(当前使用中)" + COLOR_RESET) : "")
+                          << " " << c.description << "\n";
             }
             std::cout << "\n";
             continue;
@@ -441,20 +453,75 @@ int main(int argc, char* argv[]) {
             std::cout << "  - 对话轮次数: " << pipeline->GetMemory().GetActiveTurns().size() << " 轮\n";
             std::cout << "  - 硬件音频: " << (text_only ? "已禁用 (纯文字模式)" : "已开启") << "\n\n";
             continue;
-        } else if (line.find("/switch ") == 0) {
-            std::string target_id = line.substr(8);
+        } else if (line == "/switch" || line.find("/switch ") == 0) {
+            std::string target = (line == "/switch") ? "" : line.substr(8);
             // Trim
-            size_t s1 = target_id.find_first_not_of(" \t");
+            size_t s1 = target.find_first_not_of(" \t\r\n");
             if (s1 != std::string::npos) {
-                target_id = target_id.substr(s1);
-            }
-            if (!pipeline->GetPersonaManager().SetActiveSlot(target_id)) {
-                std::cout << COLOR_RED << "[ERROR] 未找到 ID 为 '" << target_id << "' 的角色！输入 /chars 查看所有角色。\n" << COLOR_RESET;
+                size_t s2 = target.find_last_not_of(" \t\r\n");
+                target = target.substr(s1, s2 - s1 + 1);
             } else {
+                target.clear();
+            }
+
+            if (target.empty()) {
+                std::cout << COLOR_YELLOW << "[提示] 请输入要切换的目标角色！" << COLOR_RESET << "\n";
+                std::cout << "用法: " << COLOR_CYAN << "/switch <编号 | 名称 | ID>" << COLOR_RESET << "\n";
+                std::cout << "示例:\n";
+                std::cout << "  /switch 2            (按编号切换至小炽)\n";
+                std::cout << "  /switch 浅汐          (按角色名称切换至浅汐)\n";
+                std::cout << "  /switch aries_enfp   (按角色 ID 切换)\n";
+                std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET << " 可查看所有角色清单与编号。\n\n";
+                continue;
+            }
+
+            std::string resolved_id;
+            avatar_harness::CharacterManifest resolved_char;
+            bool found = false;
+
+            if (harness->GetCharacterRegistry()->ResolveCharacter(target, resolved_char)) {
+                resolved_id = resolved_char.id;
+                found = true;
+            } else {
+                // 检查是否为内置卡槽 (如 butler, companion, roaster)
+                auto slots = pipeline->GetPersonaManager().GetAllSlots();
+                for (const auto& s : slots) {
+                    if (s.id == target || s.name == target || s.name.find(target) != std::string::npos) {
+                        resolved_id = s.id;
+                        found = true;
+                        break;
+                    }
+                    for (const auto& trig : s.triggers) {
+                        if (trig == target || trig.find(target) != std::string::npos || target.find(trig) != std::string::npos) {
+                            resolved_id = s.id;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+            }
+
+            if (!found || !pipeline->GetPersonaManager().SetActiveSlot(resolved_id)) {
+                std::cout << COLOR_RED << "[ERROR] 未找到匹配 '" << target << "' 的角色！" << COLOR_RESET << "\n";
+                std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET 
+                          << " 查看可用角色清单，支持通过 [编号] (如 /switch 2)、[名称] (如 /switch 浅汐) 或 [ID] (如 /switch aries_enfp) 切换。\n\n";
+            } else {
+                pipeline->GetMemory().SetSystemPrompt(pipeline->GetPersonaManager().AssembleSystemPrompt());
                 update_active_char();
                 auto slot = pipeline->GetPersonaManager().GetActiveSlot();
                 std::string conf = slot.confirmation_msg.empty() ? ("你好，我是" + slot.name + "。") : slot.confirmation_msg;
-                pipeline->SpeakDirect(conf, "/switch " + target_id);
+                
+                std::cout << COLOR_YELLOW << "[Persona] 人格切换: " << active_char_badge << " " 
+                          << slot.name << " (" << slot.id << ")" << COLOR_RESET << "\n";
+
+                // 同步播报确认语并等待完成，避免与 REPL 提示符抢占
+                pipeline->SpeakDirect(conf, "/switch " + resolved_id);
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                while (pipeline->GetState() == audio_agent::AgentState::SPEAKING) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                std::cout << "\n" << std::flush;
             }
             continue;
         }

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <sstream>
 #include <algorithm>
+#include <cctype>
 
 namespace fs = std::filesystem;
 
@@ -168,6 +169,9 @@ size_t CharacterRegistry::DiscoverAndLoad(const std::string& characters_root_dir
                 if (loaded && !manifest.id.empty()) {
                     manifest.root_dir = dir_path;
                     characters_[manifest.id] = manifest;
+                    if (std::find(character_order_.begin(), character_order_.end(), manifest.id) == character_order_.end()) {
+                        character_order_.push_back(manifest.id);
+                    }
                     loaded_count++;
                 }
             }
@@ -206,6 +210,9 @@ bool CharacterRegistry::LoadCharacterFromDirectory(const std::string& dir_path) 
     if (loaded && !manifest.id.empty()) {
         manifest.root_dir = dir_path;
         characters_[manifest.id] = manifest;
+        if (std::find(character_order_.begin(), character_order_.end(), manifest.id) == character_order_.end()) {
+            character_order_.push_back(manifest.id);
+        }
         return true;
     }
     return false;
@@ -215,6 +222,9 @@ void CharacterRegistry::RegisterCharacter(const CharacterManifest& manifest) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!manifest.id.empty()) {
         characters_[manifest.id] = manifest;
+        if (std::find(character_order_.begin(), character_order_.end(), manifest.id) == character_order_.end()) {
+            character_order_.push_back(manifest.id);
+        }
     }
 }
 
@@ -231,9 +241,12 @@ bool CharacterRegistry::GetCharacter(const std::string& id, CharacterManifest& o
 std::vector<CharacterManifest> CharacterRegistry::GetAllCharacters() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<CharacterManifest> res;
-    res.reserve(characters_.size());
-    for (const auto& [_, character] : characters_) {
-        res.push_back(character);
+    res.reserve(character_order_.size());
+    for (const auto& id : character_order_) {
+        auto it = characters_.find(id);
+        if (it != characters_.end()) {
+            res.push_back(it->second);
+        }
     }
     return res;
 }
@@ -242,6 +255,114 @@ size_t CharacterRegistry::GetCharacterCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return characters_.size();
 }
+bool CharacterRegistry::ResolveCharacter(const std::string& query, CharacterManifest& out_character) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (query.empty()) return false;
+
+    // 1. 去除首尾空白与包裹字符（如 '#', '[', ']'）
+    std::string q = query;
+    size_t start = q.find_first_not_of(" \t\r\n#[]");
+    if (start != std::string::npos) {
+        size_t end = q.find_last_not_of(" \t\r\n#[]");
+        q = q.substr(start, end - start + 1);
+    } else {
+        return false;
+    }
+
+    // 2. 检查是否为 1-based 数字序号 (例如 "1", "2", "6")
+    bool is_num = true;
+    for (char ch : q) {
+        if (!std::isdigit(static_cast<unsigned char>(ch))) {
+            is_num = false;
+            break;
+        }
+    }
+    if (is_num) {
+        try {
+            int idx = std::stoi(q);
+            if (idx >= 1 && static_cast<size_t>(idx) <= character_order_.size()) {
+                const std::string& id = character_order_[idx - 1];
+                auto it = characters_.find(id);
+                if (it != characters_.end()) {
+                    out_character = it->second;
+                    return true;
+                }
+            }
+        } catch (...) {}
+    }
+
+    // 3. 精确 ID 匹配
+    auto it = characters_.find(q);
+    if (it != characters_.end()) {
+        out_character = it->second;
+        return true;
+    }
+
+    // 大小写不敏感 ID 匹配
+    std::string lower_q = q;
+    std::transform(lower_q.begin(), lower_q.end(), lower_q.begin(), ::tolower);
+    for (const auto& id : character_order_) {
+        std::string lower_id = id;
+        std::transform(lower_id.begin(), lower_id.end(), lower_id.begin(), ::tolower);
+        if (lower_id == lower_q) {
+            auto hit = characters_.find(id);
+            if (hit != characters_.end()) {
+                out_character = hit->second;
+                return true;
+            }
+        }
+    }
+
+    // 4. 角色名称精确匹配 或 触发词精确匹配
+    for (const auto& id : character_order_) {
+        auto hit = characters_.find(id);
+        if (hit == characters_.end()) continue;
+        const auto& c = hit->second;
+        if (c.name == q) {
+            out_character = c;
+            return true;
+        }
+        for (const auto& trig : c.triggers) {
+            if (trig == q) {
+                out_character = c;
+                return true;
+            }
+        }
+    }
+
+    // 5. 角色名称子串包含 (如 "浅汐" in "浅汐 (双鱼座·INFJ)") 或 触发词包含
+    for (const auto& id : character_order_) {
+        auto hit = characters_.find(id);
+        if (hit == characters_.end()) continue;
+        const auto& c = hit->second;
+        if (!c.name.empty() && (c.name.find(q) != std::string::npos || q.find(c.name) != std::string::npos)) {
+            out_character = c;
+            return true;
+        }
+        for (const auto& trig : c.triggers) {
+            if (!trig.empty() && (trig.find(q) != std::string::npos || q.find(trig) != std::string::npos)) {
+                out_character = c;
+                return true;
+            }
+        }
+    }
+
+    // 6. 模糊 ID 匹配 (如 "pisces" in "pisces_infj")
+    for (const auto& id : character_order_) {
+        std::string lower_id = id;
+        std::transform(lower_id.begin(), lower_id.end(), lower_id.begin(), ::tolower);
+        if (lower_id.find(lower_q) != std::string::npos) {
+            auto hit = characters_.find(id);
+            if (hit != characters_.end()) {
+                out_character = hit->second;
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 
 std::string CharacterRegistry::MatchTrigger(const std::string& query) const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -328,6 +449,10 @@ size_t CharacterRegistry::Reload() {
 
 bool CharacterRegistry::UnloadCharacter(const std::string& character_id) {
     std::lock_guard<std::mutex> lock(mutex_);
+    character_order_.erase(
+        std::remove(character_order_.begin(), character_order_.end(), character_id),
+        character_order_.end()
+    );
     return characters_.erase(character_id) > 0;
 }
 
