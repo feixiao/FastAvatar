@@ -20,6 +20,26 @@
 #include <atomic>
 #include <algorithm>
 #include <cctype>
+#include <unistd.h>
+#include <cstring>
+#include <cstdlib>
+
+#if defined(HAVE_LIBEDIT)
+  #include <editline/readline.h>
+#elif defined(HAVE_READLINE)
+  #include <readline/readline.h>
+  #include <readline/history.h>
+#elif defined(__has_include)
+  #if __has_include(<editline/readline.h>)
+    #define HAVE_LIBEDIT 1
+    #include <editline/readline.h>
+  #elif __has_include(<readline/readline.h>)
+    #define HAVE_READLINE 1
+    #include <readline/readline.h>
+    #include <readline/history.h>
+  #endif
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -85,6 +105,108 @@ std::string FindExistingDir(const std::vector<std::string>& candidates) {
     return candidates.empty() ? "" : candidates[0];
 }
 
+#if defined(HAVE_LIBEDIT) || defined(HAVE_READLINE)
+char* SlashCommandGenerator(const char* text, int state) {
+    static std::vector<std::string> matches;
+    static size_t match_index = 0;
+    if (state == 0) {
+        matches.clear();
+        match_index = 0;
+        static const std::vector<std::string> kCommands = {
+            "/switch", "/chars", "/skills", "/facts", "/memory", "/clear", "/status", "/help", "/quit", "/exit"
+        };
+        for (const auto& cmd : kCommands) {
+            if (cmd.find(text) == 0) {
+                matches.push_back(cmd);
+            }
+        }
+    }
+    if (match_index < matches.size()) {
+        return strdup(matches[match_index++].c_str());
+    }
+    return nullptr;
+}
+
+char* CharacterArgGenerator(const char* text, int state) {
+    static std::vector<std::string> matches;
+    static size_t match_index = 0;
+    if (state == 0) {
+        matches.clear();
+        match_index = 0;
+        if (g_harness && g_harness->GetCharacterRegistry()) {
+            auto chars = g_harness->GetCharacterRegistry()->GetAllCharacters();
+            for (size_t i = 0; i < chars.size(); ++i) {
+                std::string num = std::to_string(i + 1);
+                if (num.find(text) == 0) matches.push_back(num);
+                if (chars[i].id.find(text) == 0) matches.push_back(chars[i].id);
+                if (chars[i].name.find(text) == 0) matches.push_back(chars[i].name);
+            }
+        }
+    }
+    if (match_index < matches.size()) {
+        return strdup(matches[match_index++].c_str());
+    }
+    return nullptr;
+}
+
+char** CliAttemptedCompletion(const char* text, int start, int end) {
+    (void)end;
+    if (rl_line_buffer && rl_line_buffer[0] == '/') {
+        rl_attempted_completion_over = 1;
+    }
+
+    if (start == 0) {
+        return rl_completion_matches(text, SlashCommandGenerator);
+    }
+
+    std::string line_so_far(rl_line_buffer, start);
+    if (line_so_far.rfind("/switch ", 0) == 0 || line_so_far.rfind("/sw ", 0) == 0 || line_so_far.rfind("/swtich ", 0) == 0) {
+        return rl_completion_matches(text, CharacterArgGenerator);
+    }
+
+    return nullptr;
+}
+#endif
+
+bool ReadLineWithHistory(std::string& out_line, const std::string& hist_file) {
+#if defined(HAVE_LIBEDIT) || defined(HAVE_READLINE)
+    if (isatty(STDIN_FILENO)) {
+        // Enclose ANSI escape codes in \001...\002 for exact prompt width calculation
+        const char* prompt = "\001\033[1;36m\002[You] > \001\033[0m\002";
+        char* raw = readline(prompt);
+        if (!raw) {
+            return false; // EOF (Ctrl+D)
+        }
+        out_line = raw;
+        free(raw);
+
+        // Trim whitespace
+        size_t first = out_line.find_first_not_of(" \t\r\n");
+        if (first != std::string::npos) {
+            size_t last = out_line.find_last_not_of(" \t\r\n");
+            std::string trimmed = out_line.substr(first, last - first + 1);
+
+            // Add non-empty & non-duplicate lines to history
+            static std::string s_last_entry;
+            if (!trimmed.empty() && trimmed != s_last_entry) {
+                add_history(trimmed.c_str());
+                s_last_entry = trimmed;
+                if (!hist_file.empty()) {
+                    write_history(hist_file.c_str());
+                }
+            }
+        }
+        return true;
+    }
+#endif
+
+    std::cout << COLOR_CYAN << "[You] > " << COLOR_RESET << std::flush;
+    if (!std::getline(std::cin, out_line)) {
+        return false;
+    }
+    return true;
+}
+
 void PrintBanner(const std::string& persona_name, const std::string& persona_id, const std::string& badge,
                  const audio_agent::HttpLlmEngine& llm) {
     std::cout << COLOR_CYAN << "================================================================================" << COLOR_RESET << "\n";
@@ -100,11 +222,12 @@ void PrintBanner(const std::string& persona_name, const std::string& persona_id,
         std::cout << "  推理后端: " << COLOR_YELLOW << "离线规则仿真" << COLOR_RESET 
                   << " (未连接到 127.0.0.1:1234/11434, 启动 LM Studio 或 Ollama 即可实时生成)\n";
     }
-    std::cout << "  命令提示: " << COLOR_WHITE << "/help" << COLOR_RESET << " 查看命令, "
-              << COLOR_WHITE << "/switch <编号|ID|名称>" << COLOR_RESET << " 切换人设, "
+    std::cout << "  交互提示: " << COLOR_GREEN << "[↑/↓]" << COLOR_RESET << " 翻阅历史命令, "
+              << COLOR_GREEN << "[Tab]" << COLOR_RESET << " 自动补全指令, "
+              << COLOR_WHITE << "/switch" << COLOR_RESET << " 切换人设, "
               << COLOR_WHITE << "/chars" << COLOR_RESET << " 角色列表, "
-              << COLOR_WHITE << "/facts" << COLOR_RESET << " 查看记忆, "
-              << COLOR_WHITE << "/status" << COLOR_RESET << " 系统状态, "
+              << COLOR_WHITE << "/status" << COLOR_RESET << " 状态, "
+              << COLOR_WHITE << "/help" << COLOR_RESET << " 帮助, "
               << COLOR_WHITE << "/quit" << COLOR_RESET << " 退出\n";
     std::cout << COLOR_CYAN << "================================================================================" << COLOR_RESET << "\n\n";
 }
@@ -119,6 +242,10 @@ void PrintHelp() {
     std::cout << "  " << COLOR_CYAN << "/clear" << COLOR_RESET << "             清空当前会话短期轮次上下文\n";
     std::cout << "  " << COLOR_CYAN << "/status" << COLOR_RESET << "            查看当前引擎状态与各项统计指标\n";
     std::cout << "  " << COLOR_CYAN << "/quit, /exit" << COLOR_RESET << "       安全保存记忆并退出程序\n\n";
+    std::cout << COLOR_BOLD << "【快捷键与历史记录】" << COLOR_RESET << "\n";
+    std::cout << "  - " << COLOR_GREEN << "↑ / ↓ 方向键" << COLOR_RESET << ": 实时翻阅与调用历史输入命令 (支持跨会话自动保存)\n";
+    std::cout << "  - " << COLOR_GREEN << "Tab 键" << COLOR_RESET << "      : 自动补全斜杠命令 (如 /sw<Tab>) 及角色编号/名称/ID\n";
+    std::cout << "  - " << COLOR_GREEN << "← / → 方向键" << COLOR_RESET << ": 行内快速移动光标并支持就地修改文本\n\n";
     std::cout << COLOR_BOLD << "【大模型连接配置】" << COLOR_RESET << "\n";
     std::cout << "  - 启动参数: --llm-url <url> (默认自动探测 http://127.0.0.1:1234/v1 或 11434)\n";
     std::cout << "  - 指定模型: --model <model_id> (例如: --model qwen2.5-1.5b-instruct)\n";
@@ -395,11 +522,26 @@ int main(int argc, char* argv[]) {
 
     // 7. Interactive REPL Mode
     PrintBanner(active_char_name, active_char_id, active_char_badge, *http_llm);
+    // 8. Initialize history and tab completion
+    std::string hist_file;
+#if defined(HAVE_LIBEDIT) || defined(HAVE_READLINE)
+    if (isatty(STDIN_FILENO)) {
+        const char* home = std::getenv("HOME");
+        if (home) {
+            hist_file = std::string(home) + "/.fastavatar_history";
+        }
+        using_history();
+        stifle_history(1000);
+        if (!hist_file.empty()) {
+            read_history(hist_file.c_str());
+        }
+        rl_attempted_completion_function = CliAttemptedCompletion;
+    }
+#endif
 
     std::string line;
     while (!g_interrupted.load()) {
-        std::cout << COLOR_CYAN << "[You] > " << COLOR_RESET << std::flush;
-        if (!std::getline(std::cin, line)) {
+        if (!ReadLineWithHistory(line, hist_file)) {
             break; // EOF (Ctrl+D)
         }
 
@@ -594,6 +736,11 @@ int main(int argc, char* argv[]) {
             turn_cv.wait_for(lk, std::chrono::seconds(30), [&] { return turn_finished; });
         }
     }
+#if defined(HAVE_LIBEDIT) || defined(HAVE_READLINE)
+    if (isatty(STDIN_FILENO) && !hist_file.empty()) {
+        write_history(hist_file.c_str());
+    }
+#endif
 
     harness->Stop();
     return 0;
