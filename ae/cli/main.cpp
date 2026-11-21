@@ -18,7 +18,8 @@
 #include <filesystem>
 #include <csignal>
 #include <atomic>
-
+#include <algorithm>
+#include <cctype>
 namespace fs = std::filesystem;
 
 namespace {
@@ -56,6 +57,22 @@ public:
     }
     int32_t GetSampleRate() const override { return 24000; }
 };
+
+// Levenshtein distance for fuzzy slash command typo suggestions
+int LevenshteinDistance(const std::string& s1, const std::string& s2) {
+    const size_t m = s1.size();
+    const size_t n = s2.size();
+    std::vector<std::vector<int>> dp(m + 1, std::vector<int>(n + 1, 0));
+    for (size_t i = 0; i <= m; ++i) dp[i][0] = static_cast<int>(i);
+    for (size_t j = 0; j <= n; ++j) dp[0][j] = static_cast<int>(j);
+    for (size_t i = 1; i <= m; ++i) {
+        for (size_t j = 1; j <= n; ++j) {
+            int cost = (s1[i - 1] == s2[j - 1]) ? 0 : 1;
+            dp[i][j] = std::min({dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost});
+        }
+    }
+    return dp[m][n];
+}
 
 
 // Auto-discovery helper for assets directories
@@ -393,137 +410,174 @@ int main(int argc, char* argv[]) {
         line = line.substr(first, last - first + 1);
 
         // Slash command parsing
-        if (line == "/quit" || line == "/exit") {
-            std::cout << COLOR_YELLOW << "正在保存记忆并退出 FastAvatar CLI，再见！" << COLOR_RESET << std::endl;
-            break;
-        } else if (line == "/help") {
-            PrintHelp();
-            continue;
-        } else if (line == "/chars") {
-            auto chars = harness->GetCharacterRegistry()->GetAllCharacters();
-            std::cout << COLOR_BOLD << "当前已装载的角色清单 (输入 /switch <编号|ID|名称> 快速切换):\n" << COLOR_RESET;
-            for (size_t i = 0; i < chars.size(); ++i) {
-                const auto& c = chars[i];
-                bool is_active = (c.id == active_char_id);
-                std::cout << "  [" << (i + 1) << "] " << c.badge << " " << COLOR_GREEN << c.name << COLOR_RESET 
-                          << " [" << c.id << "]"
-                          << (is_active ? (std::string(" ") + COLOR_YELLOW + "(当前使用中)" + COLOR_RESET) : "")
-                          << " " << c.description << "\n";
-            }
-            std::cout << "\n";
-            continue;
-        } else if (line == "/skills") {
-            auto skills = harness->GetSkillRegistry()->GetAllSkills();
-            std::cout << COLOR_BOLD << "当前已装载的技能清单:\n" << COLOR_RESET;
-            for (const auto& s : skills) {
-                std::cout << "  - " << COLOR_GREEN << s.name << COLOR_RESET 
-                          << " [" << s.id << "] " << s.description << "\n";
-            }
-            std::cout << "\n";
-            continue;
-        } else if (line == "/facts" || line == "/memory") {
-            auto facts = harness->GetMemoryStore()->GetAllFacts();
-            std::cout << COLOR_BOLD << "长效记忆事实库 (共 " << facts.size() << " 条):\n" << COLOR_RESET;
-            if (facts.empty()) {
-                std::cout << COLOR_DIM << "  (当前暂无沉淀的长效事实，试着对我说：\"记住我喜欢喝热奶茶\")\n" << COLOR_RESET;
+        if (line[0] == '/') {
+            std::string cmd;
+            std::string arg;
+            size_t sp = line.find_first_of(" \t");
+            if (sp != std::string::npos) {
+                cmd = line.substr(0, sp);
+                size_t arg_start = line.find_first_not_of(" \t", sp);
+                if (arg_start != std::string::npos) {
+                    size_t arg_end = line.find_last_not_of(" \t\r\n");
+                    arg = line.substr(arg_start, arg_end - arg_start + 1);
+                }
             } else {
-                for (size_t idx = 0; idx < facts.size(); ++idx) {
-                    std::cout << "  " << (idx + 1) << ". " << COLOR_BLUE << facts[idx].fact_text << COLOR_RESET << "\n";
+                cmd = line;
+                // 容错：支持无空格直接跟数字或参数的形式 (如 /switch2, /swtich3, /sw1)
+                if ((cmd.rfind("/switch", 0) == 0 && cmd.size() > 7 && std::isdigit(static_cast<unsigned char>(cmd[7]))) ||
+                    (cmd.rfind("/swtich", 0) == 0 && cmd.size() > 7 && std::isdigit(static_cast<unsigned char>(cmd[7])))) {
+                    arg = cmd.substr(7);
+                    cmd = "/switch";
+                } else if (cmd.rfind("/sw", 0) == 0 && cmd.size() > 3 && std::isdigit(static_cast<unsigned char>(cmd[3]))) {
+                    arg = cmd.substr(3);
+                    cmd = "/switch";
                 }
             }
-            std::cout << "\n";
-            continue;
-        } else if (line == "/clear") {
-            pipeline->GetMemory().ClearTurns();
-            std::cout << COLOR_YELLOW << "[Memory] 对话历史上下文已清空。\n" << COLOR_RESET;
-            continue;
-        } else if (line == "/status") {
-            auto slot = pipeline->GetPersonaManager().GetActiveSlot();
-            auto stats = http_llm->GetLatestStats();
-            std::cout << COLOR_BOLD << "【系统运行状态】\n" << COLOR_RESET;
-            std::cout << "  - 活跃角色: " << slot.name << " [" << slot.id << "]\n";
-            std::cout << "  - 推荐音色: " << slot.voice_tag << " (语速: " << slot.speech_rate << ")\n";
-            std::cout << "  - 推理后端: " << (http_llm->IsConnected() ? (COLOR_GREEN + std::string("⚡ 真实神经大模型") + COLOR_RESET) : (COLOR_YELLOW + std::string("离线规则仿真") + COLOR_RESET)) << "\n";
-            std::cout << "  - 活跃模型: " << http_llm->GetActiveModel() << " (" << http_llm->GetBaseUrl() << ")\n";
-            if (stats.generated_tokens > 0) {
-                std::cout << "  - 首字延迟: " << stats.ttft_ms << " ms\n";
-                std::cout << "  - 生成速率: " << std::fixed << std::setprecision(1) << stats.tokens_per_second << " tok/s (共 " << stats.generated_tokens << " tokens)\n";
-            }
-            std::cout << "  - 记忆事实数: " << harness->GetMemoryStore()->GetAllFacts().size() << " 条\n";
-            std::cout << "  - 对话轮次数: " << pipeline->GetMemory().GetActiveTurns().size() << " 轮\n";
-            std::cout << "  - 硬件音频: " << (text_only ? "已禁用 (纯文字模式)" : "已开启") << "\n\n";
-            continue;
-        } else if (line == "/switch" || line.find("/switch ") == 0) {
-            std::string target = (line == "/switch") ? "" : line.substr(8);
-            // Trim
-            size_t s1 = target.find_first_not_of(" \t\r\n");
-            if (s1 != std::string::npos) {
-                size_t s2 = target.find_last_not_of(" \t\r\n");
-                target = target.substr(s1, s2 - s1 + 1);
-            } else {
-                target.clear();
-            }
 
-            if (target.empty()) {
-                std::cout << COLOR_YELLOW << "[提示] 请输入要切换的目标角色！" << COLOR_RESET << "\n";
-                std::cout << "用法: " << COLOR_CYAN << "/switch <编号 | 名称 | ID>" << COLOR_RESET << "\n";
-                std::cout << "示例:\n";
-                std::cout << "  /switch 2            (按编号切换至小炽)\n";
-                std::cout << "  /switch 浅汐          (按角色名称切换至浅汐)\n";
-                std::cout << "  /switch aries_enfp   (按角色 ID 切换)\n";
-                std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET << " 可查看所有角色清单与编号。\n\n";
+            if (cmd == "/quit" || cmd == "/exit" || cmd == "/q") {
+                std::cout << COLOR_YELLOW << "正在保存记忆并退出 FastAvatar CLI，再见！" << COLOR_RESET << std::endl;
+                break;
+            } else if (cmd == "/help" || cmd == "/h" || cmd == "/?") {
+                PrintHelp();
                 continue;
-            }
-
-            std::string resolved_id;
-            avatar_harness::CharacterManifest resolved_char;
-            bool found = false;
-
-            if (harness->GetCharacterRegistry()->ResolveCharacter(target, resolved_char)) {
-                resolved_id = resolved_char.id;
-                found = true;
-            } else {
-                // 检查是否为内置卡槽 (如 butler, companion, roaster)
-                auto slots = pipeline->GetPersonaManager().GetAllSlots();
-                for (const auto& s : slots) {
-                    if (s.id == target || s.name == target || s.name.find(target) != std::string::npos) {
-                        resolved_id = s.id;
-                        found = true;
-                        break;
+            } else if (cmd == "/chars" || cmd == "/char") {
+                auto chars = harness->GetCharacterRegistry()->GetAllCharacters();
+                std::cout << COLOR_BOLD << "当前已装载的角色清单 (输入 /switch <编号|ID|名称> 快速切换):\n" << COLOR_RESET;
+                for (size_t i = 0; i < chars.size(); ++i) {
+                    const auto& c = chars[i];
+                    bool is_active = (c.id == active_char_id);
+                    std::cout << "  [" << (i + 1) << "] " << c.badge << " " << COLOR_GREEN << c.name << COLOR_RESET 
+                              << " [" << c.id << "]"
+                              << (is_active ? (std::string(" ") + COLOR_YELLOW + "(当前使用中)" + COLOR_RESET) : "")
+                              << " " << c.description << "\n";
+                }
+                std::cout << "\n";
+                continue;
+            } else if (cmd == "/skills" || cmd == "/skill") {
+                auto skills = harness->GetSkillRegistry()->GetAllSkills();
+                std::cout << COLOR_BOLD << "当前已装载的技能清单:\n" << COLOR_RESET;
+                for (const auto& s : skills) {
+                    std::cout << "  - " << COLOR_GREEN << s.name << COLOR_RESET 
+                              << " [" << s.id << "] " << s.description << "\n";
+                }
+                std::cout << "\n";
+                continue;
+            } else if (cmd == "/facts" || cmd == "/fact" || cmd == "/memory" || cmd == "/mem") {
+                auto facts = harness->GetMemoryStore()->GetAllFacts();
+                std::cout << COLOR_BOLD << "长效记忆事实库 (共 " << facts.size() << " 条):\n" << COLOR_RESET;
+                if (facts.empty()) {
+                    std::cout << COLOR_DIM << "  (当前暂无沉淀的长效事实，试着对我说：\"记住我喜欢喝热奶茶\")\n" << COLOR_RESET;
+                } else {
+                    for (size_t idx = 0; idx < facts.size(); ++idx) {
+                        std::cout << "  " << (idx + 1) << ". " << COLOR_BLUE << facts[idx].fact_text << COLOR_RESET << "\n";
                     }
-                    for (const auto& trig : s.triggers) {
-                        if (trig == target || trig.find(target) != std::string::npos || target.find(trig) != std::string::npos) {
+                }
+                std::cout << "\n";
+                continue;
+            } else if (cmd == "/clear" || cmd == "/cls") {
+                pipeline->GetMemory().ClearTurns();
+                std::cout << COLOR_YELLOW << "[Memory] 对话历史上下文已清空。\n" << COLOR_RESET;
+                continue;
+            } else if (cmd == "/status" || cmd == "/stat" || cmd == "/info") {
+                auto slot = pipeline->GetPersonaManager().GetActiveSlot();
+                auto stats = http_llm->GetLatestStats();
+                std::cout << COLOR_BOLD << "【系统运行状态】\n" << COLOR_RESET;
+                std::cout << "  - 活跃角色: " << slot.name << " [" << slot.id << "]\n";
+                std::cout << "  - 推荐音色: " << slot.voice_tag << " (语速: " << slot.speech_rate << ")\n";
+                std::cout << "  - 推理后端: " << (http_llm->IsConnected() ? (COLOR_GREEN + std::string("⚡ 真实神经大模型") + COLOR_RESET) : (COLOR_YELLOW + std::string("离线规则仿真") + COLOR_RESET)) << "\n";
+                std::cout << "  - 活跃模型: " << http_llm->GetActiveModel() << " (" << http_llm->GetBaseUrl() << ")\n";
+                if (stats.generated_tokens > 0) {
+                    std::cout << "  - 首字延迟: " << stats.ttft_ms << " ms\n";
+                    std::cout << "  - 生成速率: " << std::fixed << std::setprecision(1) << stats.tokens_per_second << " tok/s (共 " << stats.generated_tokens << " tokens)\n";
+                }
+                std::cout << "  - 记忆事实数: " << harness->GetMemoryStore()->GetAllFacts().size() << " 条\n";
+                std::cout << "  - 对话轮次数: " << pipeline->GetMemory().GetActiveTurns().size() << " 轮\n";
+                std::cout << "  - 硬件音频: " << (text_only ? "已禁用 (纯文字模式)" : "已开启") << "\n\n";
+                continue;
+            } else if (cmd == "/switch" || cmd == "/swtich" || cmd == "/swicth" || cmd == "/sw") {
+                std::string target = arg;
+                if (target.empty()) {
+                    std::cout << COLOR_YELLOW << "[提示] 请输入要切换的目标角色！" << COLOR_RESET << "\n";
+                    std::cout << "用法: " << COLOR_CYAN << "/switch <编号 | 名称 | ID>" << COLOR_RESET << "\n";
+                    std::cout << "示例:\n";
+                    std::cout << "  /switch 2            (按编号切换至大白)\n";
+                    std::cout << "  /switch 浅汐          (按角色名称切换至浅汐)\n";
+                    std::cout << "  /switch aries_enfp   (按角色 ID 切换)\n";
+                    std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET << " 可查看所有角色清单与编号。\n\n";
+                    continue;
+                }
+
+                std::string resolved_id;
+                avatar_harness::CharacterManifest resolved_char;
+                bool found = false;
+
+                if (harness->GetCharacterRegistry()->ResolveCharacter(target, resolved_char)) {
+                    resolved_id = resolved_char.id;
+                    found = true;
+                } else {
+                    // 检查是否为内置卡槽 (如 butler, companion, roaster)
+                    auto slots = pipeline->GetPersonaManager().GetAllSlots();
+                    for (const auto& s : slots) {
+                        if (s.id == target || s.name == target || s.name.find(target) != std::string::npos) {
                             resolved_id = s.id;
                             found = true;
                             break;
                         }
+                        for (const auto& trig : s.triggers) {
+                            if (trig == target || trig.find(target) != std::string::npos || target.find(trig) != std::string::npos) {
+                                resolved_id = s.id;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (found) break;
                     }
-                    if (found) break;
                 }
-            }
 
-            if (!found || !pipeline->GetPersonaManager().SetActiveSlot(resolved_id)) {
-                std::cout << COLOR_RED << "[ERROR] 未找到匹配 '" << target << "' 的角色！" << COLOR_RESET << "\n";
-                std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET 
-                          << " 查看可用角色清单，支持通过 [编号] (如 /switch 2)、[名称] (如 /switch 浅汐) 或 [ID] (如 /switch aries_enfp) 切换。\n\n";
+                if (!found || !pipeline->GetPersonaManager().SetActiveSlot(resolved_id)) {
+                    std::cout << COLOR_RED << "[ERROR] 未找到匹配 '" << target << "' 的角色！" << COLOR_RESET << "\n";
+                    std::cout << "输入 " << COLOR_WHITE << "/chars" << COLOR_RESET 
+                              << " 查看可用角色清单，支持通过 [编号] (如 /switch 2)、[名称] (如 /switch 浅汐) 或 [ID] (如 /switch aries_enfp) 切换。\n\n";
+                } else {
+                    pipeline->GetMemory().SetSystemPrompt(pipeline->GetPersonaManager().AssembleSystemPrompt());
+                    update_active_char();
+                    auto slot = pipeline->GetPersonaManager().GetActiveSlot();
+                    std::string conf = slot.confirmation_msg.empty() ? ("你好，我是" + slot.name + "。") : slot.confirmation_msg;
+                    
+                    std::cout << COLOR_YELLOW << "[Persona] 人格切换: " << active_char_badge << " " 
+                              << slot.name << " (" << slot.id << ")" << COLOR_RESET << "\n";
+
+                    // 同步播报确认语并等待完成，避免与 REPL 提示符抢占
+                    pipeline->SpeakDirect(conf, "/switch " + resolved_id);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    while (pipeline->GetState() == audio_agent::AgentState::SPEAKING) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                    std::cout << "\n" << std::flush;
+                }
+                continue;
             } else {
-                pipeline->GetMemory().SetSystemPrompt(pipeline->GetPersonaManager().AssembleSystemPrompt());
-                update_active_char();
-                auto slot = pipeline->GetPersonaManager().GetActiveSlot();
-                std::string conf = slot.confirmation_msg.empty() ? ("你好，我是" + slot.name + "。") : slot.confirmation_msg;
-                
-                std::cout << COLOR_YELLOW << "[Persona] 人格切换: " << active_char_badge << " " 
-                          << slot.name << " (" << slot.id << ")" << COLOR_RESET << "\n";
-
-                // 同步播报确认语并等待完成，避免与 REPL 提示符抢占
-                pipeline->SpeakDirect(conf, "/switch " + resolved_id);
-                std::this_thread::sleep_for(std::chrono::milliseconds(30));
-                while (pipeline->GetState() == audio_agent::AgentState::SPEAKING) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                // 拦截所有未知斜杠命令，禁止透传给大模型
+                std::cout << COLOR_RED << "[ERROR] 未知命令 '" << cmd << "'！" << COLOR_RESET << "\n";
+                static const std::vector<std::string> kKnownCommands = {
+                    "/switch", "/chars", "/skills", "/facts", "/memory", "/clear", "/status", "/help", "/quit", "/exit"
+                };
+                int min_dist = 999;
+                std::string best_match;
+                for (const auto& known : kKnownCommands) {
+                    int d = LevenshteinDistance(cmd, known);
+                    if (d < min_dist) {
+                        min_dist = d;
+                        best_match = known;
+                    }
                 }
-                std::cout << "\n" << std::flush;
+                if (min_dist <= 3) {
+                    std::cout << COLOR_YELLOW << "💡 提示: 你是否想输入: " << COLOR_CYAN << best_match
+                              << (arg.empty() ? "" : (" " + arg)) << COLOR_RESET << "？\n";
+                }
+                std::cout << "输入 " << COLOR_WHITE << "/help" << COLOR_RESET << " 查看所有可用命令。\n\n";
+                continue;
             }
-            continue;
         }
 
         // Normal dialogue query execution
