@@ -39,6 +39,9 @@ ae-build: ## 编译 AI Audio Engine 全栈 (libae.dylib / libae.a)
 	@echo "==> 构建 ae/ AI Audio Engine..."
 	cmake -B ae/build -S ae && cmake --build ae/build
 
+ae-cli: ae-build ## 启动 ae 交互式命令行伴侣 (C++17 纯文字终端交互)
+	./ae/build/ae_cli
+
 ae-test: ae-build ## 运行 ae/ 全套单元测试套件 (25 项全量测试)
 	@echo "==> 运行 ae 统一测试套件..."
 	./ae/build/ae_test

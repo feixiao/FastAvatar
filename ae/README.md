@@ -301,6 +301,7 @@ flowchart LR
 | [ae/include/EmotionTypes.hpp](include/EmotionTypes.hpp) | 情绪状态定义与声学特征结构体 (`AffectiveState` 等) | Header-only |
 | [ae/include/SkillRegistry.hpp](include/SkillRegistry.hpp) | 渐进式技能注册表与防劣化策展器 (`SkillCurator`) | [ae/src/SkillRegistry.cpp](src/SkillRegistry.cpp) |
 | [ae/include/EvolutionWorker.hpp](include/EvolutionWorker.hpp) | 异步自进化守护线程（技能蒸馏与画像提炼） | [ae/src/EvolutionWorker.cpp](src/EvolutionWorker.cpp) |
+| [ae/cli/main.cpp](cli/main.cpp) | 终端交互式命令行伴侣 (Text-only / Audio REPL) | 独立可执行程序 (`ae_cli`) |
 | [ae/docs/self-evolving-emotion-architecture.md](docs/self-evolving-emotion-architecture.md) | Hermes 对齐自进化与流式情绪感知系统架构规范 | 设计规范文档 |
 | [ae/docs/harness-architecture.md](docs/harness-architecture.md) | Harness 架构设计（所有权 / 线程模型 / 失败语义 / 已知缺陷） | 设计文档 |
 
@@ -311,9 +312,17 @@ flowchart LR
 在仓库根目录下执行：
 
 ```bash
-# 1. 编译 ae 库 (同时输出 libae.a, libae.dylib)
+# 1. 编译 ae 库 (同时输出 libae.a, libae.dylib 与 ae_cli)
 make ae-build
 
 # 2. 执行 ae 统一测试套件 (包含 18 组核心声学测试 + 12 组认知记忆与自进化技能测试，共 30 组)
 make ae-test
+
+# 3. 运行交互式命令行伴侣 (纯文字/声卡流式推拉)
+make ae-cli
+# 或直接运行二进制并指定参数 (如查询、人设切换或列出角色)
+./ae/build/ae_cli -q "你好"
+./ae/build/ae_cli -p whale
+./ae/build/ae_cli --list-chars
 ```
+

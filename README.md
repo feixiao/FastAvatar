@@ -96,20 +96,56 @@ make start
 make run
 ```
 
-### 3. 运行端云协同端到端集成测试
+### 3. 启动终端智能语音伴侣 (ae_cli)
+
+`ae_cli` 是基于 C++17 原生声学计算管道与认知 Harness 协同引擎（`ae`）构建的高性能终端命令行伴侣：
+- **零硬件门槛**：默认启用纯文字交互模式（Text-Only REPL），零声卡与麦克风硬件依赖，可在终端秒级体验意图路由、多角色切换与记忆流转；
+- **7 种灵魂人设自由切换**：内置白羊座·小炽（`aries_enfp`）、金牛座·磐石（`taurus_istj`）、水瓶座·零度（`aquarius_entp`）、双鱼座·浅汐（`pisces_infj`）、大白（`baymax`）、大肥鱼（`whale`）、贴心女友（`girlfriend`），支持星座、MBTI 性格以及专属音色语速配置；
+- **端侧三级长效记忆沉淀**：支持 L1 活跃轮次上下文、L2 语义提取与 L3 事实偏好落盘持久化（`memory.json`）；
+- **指令与工具调用可视化**：终端流式逐句打字机输出，结构化捕获与回显动画触发（`[Action]`）、空间位移（`[Motion]`）与工具调用（`[Tool]`）。
+
+```bash
+# 方式 A: 通过 Makefile 一键编译并启动 (推荐)
+make ae-cli
+
+# 方式 B: 手动 CMake 编译并启动
+cmake -B ae/build -S ae && cmake --build ae/build
+./ae/build/ae_cli
+
+# 常用启动参数与单次查询测试
+./ae/build/ae_cli -q "你好，请做个自我介绍"     # 单次问答查询后退出 (适合脚本自动化)
+./ae/build/ae_cli -p whale                    # 指定初始激活人设 (例如大肥鱼)
+./ae/build/ae_cli -p baymax                   # 初始激活大白
+./ae/build/ae_cli --list-chars                # 列出所有已扫描到的角色及音色/星座
+./ae/build/ae_cli --list-skills               # 列出所有已扫描到的技能
+./ae/build/ae_cli -a                          # 启用声卡音频硬件流式推拉模式
+./ae/build/ae_cli -m custom_memory.json       # 指定长效记忆存储文件
+```
+
+**终端 REPL 交互指令与技巧**：
+- `/help`：查看所有命令说明
+- `/switch <id>`：运行时切换角色（如 `/switch whale`、`/switch baymax`）
+- `/chars`：查看当前已装载的所有角色（ID / 星座 / MBTI / 音色 / 触发词）
+- `/skills`：查看当前已装载的外部扩展技能
+- `/facts` 或 `/memory`：查看当前已沉淀的长效事实记忆库
+- `/clear`：清空当前会话短期轮次上下文
+- `/status`：查看当前引擎各指标与运行状态
+- `/quit` 或 `/exit`：安全保存记忆并退出程序
+- **口语化交互支持**：支持口语自然换人设（如 `"切换白羊模式"`、`"浅汐在吗"`、`"呼叫金牛"`）、显式口语记忆指令（如 `"记住我喜欢喝热美式"`、`"我平时喜欢喝什么"`、`"忘掉咖啡的事"`）以及动作指令（如 `"往前走两步"`、`"跳个舞"`）。
+
+### 4. 运行端云协同端到端集成测试
 
 ```bash
 # 一键验证「网关启动 ➔ Token 获取 ➔ 意图路由 ➔ 端侧打断 ➔ 云端截断」全链路贯通
 make test-e2e
 ```
 
-### 4. 运行 AI 能力评估黄金评测集 (LLM-as-a-Judge 门禁)
+### 5. 运行 AI 能力评估黄金评测集 (LLM-as-a-Judge 门禁)
 
 ```bash
 # 运行 4 梯队黄金评测集并生成质量与合规打分报告
 make eval
 ```
-
 ---
 
 ## 🛠️ Makefile 常用指令
@@ -131,6 +167,9 @@ make eval
 | `make android-build` (或 `make apk`) | 构建 Android 原生客户端 Debug APK |
 | `make android-install` (或 `make install-apk` / `make install`) | 构建并安装 Android Debug APK 到已连接的设备或模拟器 |
 | `make clean` | 清理构建产物与临时文件 |
+| **`make ae-cli`** | 一键编译并启动 ae 交互式终端伴侣（C++17 纯文字终端交互） |
+| `make ae-build` | 编译 C++17 AI Audio Engine 全栈（`libae.dylib` / `libae.a` / `ae_cli` / `ae_test`） |
+| `make ae-test` | 运行 ae 全套单元测试套件（25+ 项声学与认知协同全量测试） |
 
 ---
 
@@ -138,6 +177,11 @@ make eval
 
 ```
 ├── server/                 # 【云端服务】轻量实时网关 (Go) 容器与信令编排
+├── ae/                     # 【原生引擎】C++17 AI Audio Engine 核心声学管道与认知 Harness
+│   ├── cli/                # ae_cli 终端交互式命令行伴侣 (Text-only / Audio REPL)
+│   ├── include/            # 跨平台纯 C API (ae.h) 与 Harness 头文件
+│   ├── src/                # 实时声学管道、流式微切句、情绪感知与三级长效记忆
+│   └── test/               # 引擎全量单元测试与性能基准测试
 ├── internal/               # 【核心内部模块】
 │   ├── cloud/              # 端侧与云端服务的长连接协同客户端 (Token / 打断 / 静音)
 │   ├── dispatcher/         # 端侧意图分流路由器 (本地控制 vs 云端慢环决策)
