@@ -34,13 +34,15 @@ type Runner struct {
 	coord         *orchestrator.Coordinator
 	splitter      *splitter.SentenceSplitter
 	history       []llm.Message
-	lastRoute     string
-	lastDomain    string
-	mu            sync.RWMutex
-	onSpeechChunk func(string)
-	onBondSync    func(persona.BondData)
-	onModelRoute  func(route string, model string, isEdge bool)
-	onPetAction   func(interaction.PetActionPayload)
+	lastRoute        string
+	lastDomain       string
+	lastModelProbe   time.Time
+	cachedLoaded     []string
+	mu               sync.RWMutex
+	onSpeechChunk    func(string)
+	onBondSync       func(persona.BondData)
+	onModelRoute     func(route string, model string, isEdge bool)
+	onPetAction      func(interaction.PetActionPayload)
 }
 
 // NewRunner creates a new cognitive task runner.
@@ -427,10 +429,26 @@ func (r *Runner) Run(ctx context.Context, task orchestrator.Task, emit func(orch
 			activeMaxTokens = defaultCfg.MaxTokens
 		}
 
-		// 动态检测本地端点实际加载的模型 (支持 LM Studio 热切换，无需重启应用)
+		// 动态检测本地端点实际加载的模型 (带 30s 缓存，避免每轮语音会话产生 150ms 阻塞延迟)
 		if activeClient != nil && activeClient.BaseURL != "" {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 150*time.Millisecond)
-			if loaded, err := llm.FetchLoadedModels(probeCtx, activeClient.BaseURL, activeClient.APIKey); err == nil && len(loaded) > 0 {
+			r.mu.Lock()
+			needProbe := time.Since(r.lastModelProbe) > 30*time.Second
+			loaded := r.cachedLoaded
+			r.mu.Unlock()
+
+			if needProbe {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+				if fetched, err := llm.FetchLoadedModels(probeCtx, activeClient.BaseURL, activeClient.APIKey); err == nil && len(fetched) > 0 {
+					loaded = fetched
+					r.mu.Lock()
+					r.lastModelProbe = time.Now()
+					r.cachedLoaded = fetched
+					r.mu.Unlock()
+				}
+				probeCancel()
+			}
+
+			if len(loaded) > 0 {
 				isLoaded := false
 				for _, lm := range loaded {
 					if lm == activeModel {
@@ -453,7 +471,6 @@ func (r *Runner) Run(ctx context.Context, task orchestrator.Task, emit func(orch
 					}
 				}
 			}
-			probeCancel()
 		}
 
 		// 端侧小模型使用专门定制的轻量沉浸式 System Prompt (消除代词混淆，防止元语言泄露)
@@ -500,7 +517,15 @@ func (r *Runner) Run(ctx context.Context, task orchestrator.Task, emit func(orch
 			routeCb(routeLabel, activeModel, false)
 		}
 
-		err = cloudGw.ChatStream(ctx, string(task.TurnID), task.GoalSnapshot, activePersonaName, func(token string) error {
+		var hist []llm.Message
+		r.mu.RLock()
+		if len(r.history) > 1 {
+			hist = make([]llm.Message, len(r.history)-1)
+			copy(hist, r.history[:len(r.history)-1])
+		}
+		r.mu.RUnlock()
+
+		err = cloudGw.ChatStreamWithContext(ctx, string(task.TurnID), task.GoalSnapshot, activePersonaName, hist, nil, systemPrompt, func(token string) error {
 			fullResponse += token
 			handleActionStream(fullResponse)
 			chunks := r.splitter.Push(token)
@@ -551,7 +576,14 @@ func (r *Runner) Run(ctx context.Context, task orchestrator.Task, emit func(orch
 			if routeCb != nil {
 				routeCb(routeLabel, activeModel, false)
 			}
-			err = cloudGw.ChatStream(ctx, string(task.TurnID), task.GoalSnapshot, activePersonaName, func(token string) error {
+			var fallbackHist []llm.Message
+			r.mu.RLock()
+			if len(r.history) > 1 {
+				fallbackHist = make([]llm.Message, len(r.history)-1)
+				copy(fallbackHist, r.history[:len(r.history)-1])
+			}
+			r.mu.RUnlock()
+			err = cloudGw.ChatStreamWithContext(ctx, string(task.TurnID), task.GoalSnapshot, activePersonaName, fallbackHist, nil, systemPrompt, func(token string) error {
 				fullResponse += token
 				handleActionStream(fullResponse)
 				chunks := r.splitter.Push(token)

@@ -58,6 +58,7 @@ const (
 // ActiveSession represents an ephemeral in-memory cloud session.
 type ActiveSession struct {
 	SessionID  string
+	Token      string
 	UserID     string
 	DeviceID   string
 	Platform   string
@@ -67,7 +68,6 @@ type ActiveSession struct {
 	StartedAt  time.Time
 	UpdatedAt  time.Time
 }
-
 // CloudServer implements the minimal MVP realtime orchestration service.
 type CloudServer struct {
 	tokenService      *TokenService
@@ -226,6 +226,7 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	sess := &ActiveSession{
 		SessionID: res.RoomName,
+		Token:     res.Token,
 		UserID:    req.UserID,
 		DeviceID:  req.DeviceID,
 		Platform:  req.ClientType,
@@ -235,7 +236,6 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions[res.RoomName] = sess
 	s.mu.Unlock()
-
 	s.recordEvent(ServerEvent{
 		EventName: "cloud_session_started",
 		SessionID: res.RoomName,
@@ -247,15 +247,18 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type ChatRequest struct {
-	SessionID string `json:"session_id"`
-	TurnID    string `json:"turn_id"`
-	UserID    string `json:"user_id"`
-	DeviceID  string `json:"device_id"`
-	Message   string `json:"message"`
-	Persona   string `json:"persona,omitempty"`
-	Stream    bool   `json:"stream,omitempty"`
+	SessionID    string        `json:"session_id"`
+	TurnID       string        `json:"turn_id"`
+	UserID       string        `json:"user_id"`
+	DeviceID     string        `json:"device_id"`
+	Token        string        `json:"token,omitempty"`
+	Message      string        `json:"message"`
+	Persona      string        `json:"persona,omitempty"`
+	Stream       bool          `json:"stream,omitempty"`
+	History      []llm.Message `json:"history,omitempty"`
+	Memories     []string      `json:"memories,omitempty"`
+	SystemPrompt string        `json:"system_prompt,omitempty"`
 }
-
 type ChatResponse struct {
 	TurnID    string `json:"turn_id"`
 	Response  string `json:"response"`
@@ -282,10 +285,36 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 0. 严格校验鉴权 Token (Bearer Token / session Token)
+	authHeader := r.Header.Get("Authorization")
+	var tokenStr string
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+	} else if req.Token != "" {
+		tokenStr = req.Token
+	}
+	if tokenStr == "" && req.SessionID != "" {
+		s.mu.Lock()
+		if sess, exists := s.sessions[req.SessionID]; exists && sess.Token != "" {
+			tokenStr = sess.Token
+		}
+		s.mu.Unlock()
+	}
+	if s.tokenService != nil {
+		if _, err := s.tokenService.ValidateToken(tokenStr); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":   "UNAUTHORIZED",
+				"message": fmt.Sprintf("鉴权失败: %v。请在请求头携带有效 Authorization: Bearer <token>", err),
+			})
+			return
+		}
+	}
+
 	start := time.Now()
 	turnCtx, turnCancel := context.WithCancel(r.Context())
 	defer turnCancel()
-
 	// 1. 检查日调用配额 (Daily Quota Guardrail)
 	todayKey := time.Now().Format("2006-01-02") + ":" + req.DeviceID
 	s.mu.Lock()
@@ -330,8 +359,7 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "keep-alive")
 
 		var fullReply strings.Builder
-		err := s.streamReply(turnCtx, req.Message, req.Persona, func(token string) error {
-			fullReply.WriteString(token)
+		err := s.streamReply(turnCtx, req, func(token string) error {
 			chunkPayload, _ := json.Marshal(StreamChunk{
 				TurnID: req.TurnID,
 				Chunk:  token,
@@ -369,7 +397,7 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, err := s.generateReply(turnCtx, req.Message, req.Persona)
+	reply, err := s.generateReply(turnCtx, req)
 	latency := time.Since(start).Milliseconds()
 
 	// 记录估算 Token 并异步触发影子模式双跑
@@ -411,14 +439,14 @@ func (s *CloudServer) finishTurnSession(sessionID, turnID string, latency int64,
 	})
 }
 
-func (s *CloudServer) streamReply(ctx context.Context, msg, persona string, onToken func(string) error) error {
+func (s *CloudServer) streamReply(ctx context.Context, req ChatRequest, onToken func(string) error) error {
 	s.mu.RLock()
 	client := s.llmClient
 	model := s.llmModel
 	s.mu.RUnlock()
 
 	if client == nil {
-		fallback := s.getFallbackReply(msg, persona)
+		fallback := s.getFallbackReply(req.Message, req.Persona)
 		return onToken(fallback)
 	}
 
@@ -426,22 +454,36 @@ func (s *CloudServer) streamReply(ctx context.Context, msg, persona string, onTo
 		model = "default"
 	}
 
-	systemPrompt := getPersonaPrompt(persona)
-	req := llm.ChatCompletionRequest{
-		Model: model,
-		Messages: []llm.Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: msg},
-		},
+	sysPrompt := req.SystemPrompt
+	if sysPrompt == "" {
+		sysPrompt = getPersonaPrompt(req.Persona)
+	}
+	if len(req.Memories) > 0 {
+		sysPrompt += "\n\n【用户长期记忆与画像】:\n"
+		for _, m := range req.Memories {
+			sysPrompt += "- " + m + "\n"
+		}
+	}
+
+	messages := make([]llm.Message, 0, len(req.History)+2)
+	messages = append(messages, llm.Message{Role: "system", Content: sysPrompt})
+	if len(req.History) > 0 {
+		messages = append(messages, req.History...)
+	}
+	messages = append(messages, llm.Message{Role: "user", Content: req.Message})
+
+	chatReq := llm.ChatCompletionRequest{
+		Model:       model,
+		Messages:    messages,
 		Temperature: 0.7,
 	}
 
-	return client.StreamChat(ctx, req, onToken)
+	return client.StreamChat(ctx, chatReq, onToken)
 }
 
-func (s *CloudServer) generateReply(ctx context.Context, msg, persona string) (string, error) {
+func (s *CloudServer) generateReply(ctx context.Context, req ChatRequest) (string, error) {
 	var builder strings.Builder
-	err := s.streamReply(ctx, msg, persona, func(token string) error {
+	err := s.streamReply(ctx, req, func(token string) error {
 		builder.WriteString(token)
 		return nil
 	})
@@ -449,7 +491,7 @@ func (s *CloudServer) generateReply(ctx context.Context, msg, persona string) (s
 		if builder.Len() > 0 {
 			return builder.String(), err
 		}
-		return s.getFallbackReply(msg, persona), err
+		return s.getFallbackReply(req.Message, req.Persona), err
 	}
 	return builder.String(), nil
 }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"avatar/internal/llm"
 )
 
 var (
@@ -266,8 +268,8 @@ func (c *Client) GetState() ConnectionState {
 func (c *Client) Chat(ctx context.Context, turnID, message, persona string) (*ChatResponse, error) {
 	c.mu.RLock()
 	room := c.currentRoom
+	token := c.currentToken
 	c.mu.RUnlock()
-
 	start := time.Now()
 	fmt.Printf("[云端请求] 【走云端】向网关发起全量对话 -> POST %s/api/v1/chat | TurnID: %s | Room: %s | 角色: %s | 输入: %q\n", c.serverURL, turnID, room, persona, message)
 
@@ -278,6 +280,7 @@ func (c *Client) Chat(ctx context.Context, turnID, message, persona string) (*Ch
 		"device_id":  c.deviceID,
 		"message":    message,
 		"persona":    persona,
+		"token":      token,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat request: %w", err)
@@ -288,7 +291,9 @@ func (c *Client) Chat(ctx context.Context, turnID, message, persona string) (*Ch
 		return nil, fmt.Errorf("create chat request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		fmt.Printf("[云端响应] 【走云端】请求失败: %v | TurnID: %s\n", err, turnID)
@@ -311,22 +316,48 @@ func (c *Client) Chat(ctx context.Context, turnID, message, persona string) (*Ch
 
 // ChatStream invokes the cloud server /api/v1/chat with SSE streaming and invokes onChunk for each token.
 func (c *Client) ChatStream(ctx context.Context, turnID, message, persona string, onChunk func(string) error) error {
+	return c.ChatStreamWithContext(ctx, turnID, message, persona, nil, nil, "", onChunk)
+}
+
+// ChatStreamWithContext invokes the cloud server /api/v1/chat with SSE streaming, passing multi-turn context.
+func (c *Client) ChatStreamWithContext(
+	ctx context.Context,
+	turnID, message, persona string,
+	history []llm.Message,
+	memories []string,
+	sysPrompt string,
+	onChunk func(string) error,
+) error {
 	c.mu.RLock()
 	room := c.currentRoom
+	token := c.currentToken
 	c.mu.RUnlock()
 
 	start := time.Now()
-	fmt.Printf("[云端流式] 【走云端】发起 SSE 流式推理 -> POST %s/api/v1/chat | TurnID: %s | Room: %s | 角色: %s | 输入: %q\n", c.serverURL, turnID, room, persona, message)
+	fmt.Printf("[云端流式] 【走云端】发起 SSE 流式推理 -> POST %s/api/v1/chat | TurnID: %s | Room: %s | 角色: %s | 历史轮数: %d | 记忆数: %d | 输入: %q\n",
+		c.serverURL, turnID, room, persona, len(history), len(memories), message)
 
-	payload, err := json.Marshal(map[string]interface{}{
+	reqMap := map[string]interface{}{
 		"session_id": room,
+		"token":      token,
 		"turn_id":    turnID,
 		"user_id":    c.userID,
 		"device_id":  c.deviceID,
 		"message":    message,
 		"persona":    persona,
 		"stream":     true,
-	})
+	}
+	if len(history) > 0 {
+		reqMap["history"] = history
+	}
+	if len(memories) > 0 {
+		reqMap["memories"] = memories
+	}
+	if sysPrompt != "" {
+		reqMap["system_prompt"] = sysPrompt
+	}
+
+	payload, err := json.Marshal(reqMap)
 	if err != nil {
 		return fmt.Errorf("marshal stream request: %w", err)
 	}
@@ -337,7 +368,9 @@ func (c *Client) ChatStream(ctx context.Context, turnID, message, persona string
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := c.streamClient.Do(req)
 	if err != nil {
 		fmt.Printf("[云端流式] 【走云端】流式请求发起失败: %v | TurnID: %s\n", err, turnID)

@@ -21,6 +21,7 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private var isPttActive: Bool = false
     private var tapInstalled: Bool = false
     private var currentSessionID: Int = 0
+    private var noiseFloor: Float = 0.003
 
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
     private var audioConverter: AVAudioConverter?
@@ -95,13 +96,21 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         let inputNode = audioEngine.inputNode
         audioConverter = nil
 
+        if #available(macOS 10.15, *) {
+            do {
+                try inputNode.setVoiceProcessingEnabled(true)
+                fputs("[avatar-asr] VoiceProcessingIO (hardware AEC/NS/AGC) enabled successfully.\n", stderr)
+            } catch {
+                fputs("[avatar-asr] VoiceProcessingIO note: \(error.localizedDescription)\n", stderr)
+            }
+        }
+
         if !tapInstalled {
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
                 self?.processAudioBuffer(buffer)
             }
             tapInstalled = true
         }
-
         do {
             try audioEngine.start()
             isListening = true
@@ -245,13 +254,21 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             sum += s * s
         }
         let rms = sqrt(sum / Float(frames))
+        // Dynamic adaptive noise floor tracking
+        if !hasSpeech && !isAvatarSpeaking {
+            noiseFloor = 0.95 * noiseFloor + 0.05 * min(rms, 0.03)
+        }
+        let speechThreshold = max(Float(0.006), noiseFloor * 2.2)
+        let isVoiceActive = rms > speechThreshold
+
         if rms > 0.0015 {
-            sendJSON(["event": "vad", "speaking": hasSpeech, "energy": rms])
+            sendJSON(["event": "vad", "speaking": hasSpeech || isVoiceActive, "energy": rms])
         }
 
-        // 2. Software echo cancellation: if avatar is speaking, ignore mic unless loud barge-in
+        // 2. Hardware VoiceProcessingIO automatically cancels avatar speaker echo.
+        // For barge-in during avatar speech, detect genuine user conversational voice:
         if isAvatarSpeaking {
-            if rms > 0.035 {
+            if isVoiceActive && rms > max(Float(0.012), noiseFloor * 2.5) {
                 sendJSON(["event": "barge_in", "text": ""])
             }
             return

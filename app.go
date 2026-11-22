@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -34,6 +35,7 @@ type App struct {
 	bondMgr     *persona.BondManager
 	skinMgr     *skin.Manager
 	asrEngine   asr.Engine
+	synth       tts.Synthesizer
 	mu          sync.Mutex
 	isExpanded  bool
 	lastVAD     time.Time
@@ -129,7 +131,19 @@ func NewApp() *App {
 		}
 	}
 
-	if cfg.TTS.Engine == "sherpa_onnx" {
+	if cfg.TTS.Engine == "tiny_voca" {
+		tvSynth, err := tts.NewResidentTinyVocaSynthesizer(cfg.TTS.BinPath, cfg.TTS.ModelDir)
+		if err == nil {
+			tvSynth.SetVoice(activeVoice)
+			tvSynth.SetRate(activeRate)
+			synth = tvSynth
+			fmt.Println("[TTS] 已加载 Resident TinyVoca-zh 极速端侧语音合成引擎 (<30ms RTF)")
+		} else {
+			fmt.Printf("[TTS 警告] tiny_voca 引擎启动失败 (%v)，回退至备选方案\n", err)
+		}
+	}
+
+	if synth == nil && cfg.TTS.Engine == "sherpa_onnx" {
 		binPath := cfg.TTS.BinPath
 		if binPath == "" {
 			binPath = "bin/sherpa-onnx-offline-tts-play"
@@ -152,12 +166,25 @@ func NewApp() *App {
 			sherpaSynth.SetVoice(activeVoice)
 			synth = sherpaSynth
 		} else {
-			fmt.Printf("[TTS 警告] sherpa_onnx 可执行文件未就绪 (%s)，降级为 mac_say\n", binPath)
-			synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
+			// 优先检查已部署的 resident tiny-voca-zh 极速模型
+			tinyWeights := "/Users/fx/wk/github/tiny-voca-zh/weights/tiny-voca-zh.onnx"
+			if _, err := os.Stat(tinyWeights); err == nil {
+				tvSynth, err := tts.NewResidentTinyVocaSynthesizer("", "")
+				if err == nil {
+					tvSynth.SetVoice(activeVoice)
+					tvSynth.SetRate(activeRate)
+					synth = tvSynth
+					fmt.Println("[TTS] sherpa-onnx 可执行文件未就绪，自动平滑切换至 Resident TinyVoca-zh 极速合成引擎")
+				}
+			}
+			if synth == nil {
+				fmt.Printf("[TTS 警告] sherpa_onnx 可执行文件未就绪 (%s)，降级为 mac_say\n", binPath)
+				synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
+			}
 		}
-	} else if cfg.TTS.Engine == "mac_say" {
+	} else if synth == nil && cfg.TTS.Engine == "mac_say" {
 		synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
-	} else {
+	} else if synth == nil {
 		synth = tts.NewMockSynthesizer()
 	}
 
@@ -177,6 +204,7 @@ func NewApp() *App {
 		bondMgr:     bondMgr,
 		skinMgr:     skinMgr,
 		asrEngine:   asrEng,
+		synth:       synth,
 	}
 }
 
@@ -379,6 +407,9 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	if a.pipeline != nil {
 		a.pipeline.Interrupt()
+	}
+	if closer, ok := a.synth.(io.Closer); ok {
+		_ = closer.Close()
 	}
 }
 

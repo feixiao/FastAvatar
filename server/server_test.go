@@ -172,9 +172,19 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 	srv.SetLLM(llm.NewClient(upstreamSrv.URL, "key_123"), "qwen-2.5-7b")
 	handler := srv.Routes()
 
+	tok, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_frank",
+		DeviceID:     "mac_01",
+		ClientType:   "mac",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("failed to issue token: %v", err)
+	}
+
 	// 2. Unary Chat verification with Roaster persona
 	unaryReqBody, _ := json.Marshal(ChatRequest{
-		SessionID: "room_test_1",
+		SessionID: tok.RoomName,
 		TurnID:    "turn_01",
 		UserID:    "user_frank",
 		DeviceID:  "mac_01",
@@ -182,8 +192,9 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 		Persona:   "roaster",
 	})
 	wUnary := httptest.NewRecorder()
-	handler.ServeHTTP(wUnary, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(unaryReqBody)))
-
+	rUnary := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(unaryReqBody))
+	rUnary.Header.Set("Authorization", "Bearer "+tok.Token)
+	handler.ServeHTTP(wUnary, rUnary)
 	if wUnary.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from unary chat, got %d: %s", wUnary.Code, wUnary.Body.String())
 	}
@@ -200,7 +211,7 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 
 	// 3. Streaming Chat verification with SSE
 	streamReqBody, _ := json.Marshal(ChatRequest{
-		SessionID: "room_test_1",
+		SessionID: tok.RoomName,
 		TurnID:    "turn_02",
 		UserID:    "user_frank",
 		DeviceID:  "mac_01",
@@ -209,8 +220,9 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 		Stream:    true,
 	})
 	wStream := httptest.NewRecorder()
-	handler.ServeHTTP(wStream, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(streamReqBody)))
-
+	rStream := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(streamReqBody))
+	rStream.Header.Set("Authorization", "Bearer "+tok.Token)
+	handler.ServeHTTP(wStream, rStream)
 	if wStream.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from stream chat, got %d", wStream.Code)
 	}
@@ -247,12 +259,14 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 	upstreamSrv.Close() // terminate upstream
 	wFail := httptest.NewRecorder()
 	failReqBody, _ := json.Marshal(ChatRequest{
-		SessionID: "room_test_1",
+		SessionID: tok.RoomName,
 		TurnID:    "turn_03",
 		Message:   "测试离线",
 		Persona:   "pet",
 	})
-	handler.ServeHTTP(wFail, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(failReqBody)))
+	rFail := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(failReqBody))
+	rFail.Header.Set("Authorization", "Bearer "+tok.Token)
+	handler.ServeHTTP(wFail, rFail)
 	if wFail.Code != http.StatusOK {
 		t.Fatalf("expected graceful 200 OK with fallback, got %d", wFail.Code)
 	}
@@ -353,9 +367,18 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 		MaxDailyRequestsPerDevice: 2,
 		GlobalTokenBudgetLimit:    100,
 	})
+	tokQuota, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_q",
+		DeviceID:     "device_lim_01",
+		ClientType:   "mac",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
 
 	chatBody, _ := json.Marshal(ChatRequest{
-		SessionID: "sess_quota_1",
+		SessionID: tokQuota.RoomName,
 		TurnID:    "t1",
 		UserID:    "user_q",
 		DeviceID:  "device_lim_01",
@@ -365,14 +388,16 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 
 	// 第一次请求 -> 成功
 	w1 := httptest.NewRecorder()
-	handler.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody)))
+	r1 := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody))
+	r1.Header.Set("Authorization", "Bearer "+tokQuota.Token)
+	handler.ServeHTTP(w1, r1)
 	if w1.Code != http.StatusOK {
 		t.Fatalf("expected 200 on first request, got %d", w1.Code)
 	}
 
 	// 第二次请求 -> 成功
 	chatBody2, _ := json.Marshal(ChatRequest{
-		SessionID: "sess_quota_1",
+		SessionID: tokQuota.RoomName,
 		TurnID:    "t2",
 		UserID:    "user_q",
 		DeviceID:  "device_lim_01",
@@ -380,14 +405,16 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 		Stream:    false,
 	})
 	w2 := httptest.NewRecorder()
-	handler.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody2)))
+	r2 := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody2))
+	r2.Header.Set("Authorization", "Bearer "+tokQuota.Token)
+	handler.ServeHTTP(w2, r2)
 	if w2.Code != http.StatusOK {
 		t.Fatalf("expected 200 on second request, got %d", w2.Code)
 	}
 
 	// 第三次请求 -> 触发每日配额限流 (429)
 	chatBody3, _ := json.Marshal(ChatRequest{
-		SessionID: "sess_quota_1",
+		SessionID: tokQuota.RoomName,
 		TurnID:    "t3",
 		UserID:    "user_q",
 		DeviceID:  "device_lim_01",
@@ -395,7 +422,9 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 		Stream:    false,
 	})
 	w3 := httptest.NewRecorder()
-	handler.ServeHTTP(w3, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody3)))
+	r3 := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody3))
+	r3.Header.Set("Authorization", "Bearer "+tokQuota.Token)
+	handler.ServeHTTP(w3, r3)
 	if w3.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 TooManyRequests on third request, got %d", w3.Code)
 	}
@@ -406,8 +435,14 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 		GlobalTokenBudgetLimit:    10, // 设定极低预算
 	})
 	// 当前已消耗 tokens > 10
+	tokBudget, _ := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_other",
+		DeviceID:     "device_other",
+		ClientType:   "mac",
+		CloudConsent: true,
+	})
 	chatBodyBudget, _ := json.Marshal(ChatRequest{
-		SessionID: "sess_quota_2",
+		SessionID: tokBudget.RoomName,
 		TurnID:    "t_budget",
 		UserID:    "user_other",
 		DeviceID:  "device_other",
@@ -415,7 +450,9 @@ func TestServer_QuotaAndAntiBankruptcy(t *testing.T) {
 		Stream:    false,
 	})
 	wBudget := httptest.NewRecorder()
-	handler.ServeHTTP(wBudget, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBodyBudget)))
+	rBudget := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBodyBudget))
+	rBudget.Header.Set("Authorization", "Bearer "+tokBudget.Token)
+	handler.ServeHTTP(wBudget, rBudget)
 	if wBudget.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 ServiceUnavailable when budget exceeded, got %d", wBudget.Code)
 	}
@@ -438,9 +475,14 @@ func TestServer_ShadowMode(t *testing.T) {
 	srv.SetShadowLLM(shadowClient, "candidate_shadow_v2")
 
 	handler := srv.Routes()
-
+	tokShadow, _ := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_s",
+		DeviceID:     "device_s",
+		ClientType:   "mac",
+		CloudConsent: true,
+	})
 	chatBody, _ := json.Marshal(ChatRequest{
-		SessionID: "sess_shadow",
+		SessionID: tokShadow.RoomName,
 		TurnID:    "turn_shadow_test",
 		UserID:    "user_s",
 		DeviceID:  "device_s",
@@ -448,8 +490,9 @@ func TestServer_ShadowMode(t *testing.T) {
 		Stream:    false,
 	})
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody)))
-
+	rShadow := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatBody))
+	rShadow.Header.Set("Authorization", "Bearer "+tokShadow.Token)
+	handler.ServeHTTP(w, rShadow)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", w.Code)
 	}
@@ -511,6 +554,100 @@ func TestServer_UnifiedSinglePortSkillHub(t *testing.T) {
 	}
 	if len(skillsList) != 0 {
 		t.Fatalf("expected empty skills list initially, got %d", len(skillsList))
+	}
+}
+
+func TestServer_AuthAndMultiTurnContext(t *testing.T) {
+	var capturedMessages []llm.Message
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req llm.ChatCompletionRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		capturedMessages = req.Messages
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"收到上下文\"}}]}\n\ndata: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer upstreamSrv.Close()
+
+	tokenSvc := NewTokenService(TokenConfig{
+		SecretKey: "secret_test_key_for_multiturn_2026",
+		TokenTTL:  1 * time.Second,
+	})
+	srv := NewCloudServer(tokenSvc)
+	srv.SetLLM(llm.NewClient(upstreamSrv.URL, "test_key"), "cloud-model")
+	handler := srv.Routes()
+
+	// 1. 无 Token 请求必须返回 401 Unauthorized
+	noAuthBody, _ := json.Marshal(ChatRequest{
+		TurnID:  "t_no_auth",
+		Message: "你好",
+	})
+	wNoAuth := httptest.NewRecorder()
+	handler.ServeHTTP(wNoAuth, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(noAuthBody)))
+	if wNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for request without token, got %d", wNoAuth.Code)
+	}
+
+	// 2. 伪造篡改 Token 请求必须返回 401 Unauthorized
+	wForged := httptest.NewRecorder()
+	rForged := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(noAuthBody))
+	rForged.Header.Set("Authorization", "Bearer invalid.fake.token.signature")
+	handler.ServeHTTP(wForged, rForged)
+	if wForged.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for forged token, got %d", wForged.Code)
+	}
+
+	// 3. 正确签发 Token 并携带多轮历史与记忆画像
+	tok, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "u_test",
+		DeviceID:     "d_test",
+		ClientType:   "mac",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	multiTurnBody, _ := json.Marshal(ChatRequest{
+		SessionID: tok.RoomName,
+		TurnID:    "t_context",
+		UserID:    "u_test",
+		DeviceID:  "d_test",
+		Message:   "你还记得我的名字吗？",
+		Persona:   "companion",
+		History: []llm.Message{
+			{Role: "user", Content: "你好，我叫大明"},
+			{Role: "assistant", Content: "你好大明，很高兴认识你！"},
+		},
+		Memories: []string{
+			"用户姓名: 大明",
+			"喜好: 喜欢喝拿铁咖啡",
+		},
+		Stream: true,
+	})
+
+	wValid := httptest.NewRecorder()
+	rValid := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(multiTurnBody))
+	rValid.Header.Set("Authorization", "Bearer "+tok.Token)
+	handler.ServeHTTP(wValid, rValid)
+
+	if wValid.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid request with context, got %d: %s", wValid.Code, wValid.Body.String())
+	}
+
+	// 验证上游大模型是否收到了合并的多轮历史与记忆画像
+	if len(capturedMessages) < 4 {
+		t.Fatalf("expected at least 4 messages (sys, user1, asst1, user2), got %d", len(capturedMessages))
+	}
+	if !strings.Contains(capturedMessages[0].Content, "大明") || !strings.Contains(capturedMessages[0].Content, "拿铁咖啡") {
+		t.Fatalf("expected system prompt to contain memories, got: %s", capturedMessages[0].Content)
+	}
+	if capturedMessages[1].Content != "你好，我叫大明" || capturedMessages[2].Content != "你好大明，很高兴认识你！" {
+		t.Fatalf("expected history turns preserved, got %v", capturedMessages[1:3])
+	}
+	if capturedMessages[3].Content != "你还记得我的名字吗？" {
+		t.Fatalf("expected current query as last message, got %s", capturedMessages[3].Content)
 	}
 }
 

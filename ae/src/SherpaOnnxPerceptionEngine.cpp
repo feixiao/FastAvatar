@@ -181,8 +181,11 @@ bool SherpaOnnxPerceptionEngine::AcceptAudioChunk(const float* samples, int32_t 
         energy += std::abs(samples[i]);
     }
     float avg_energy = count > 0 ? (energy / count) : 0.0f;
-    bool is_voice = avg_energy > 0.025f;
-
+    if (!in_speech_) {
+        noise_floor_ = 0.95f * noise_floor_ + 0.05f * std::min(avg_energy, 0.05f);
+    }
+    float threshold = std::max(0.018f, noise_floor_ * 2.2f);
+    bool is_voice = avg_energy > threshold;
     if (emotion_perceptor_) {
         emotion_perceptor_->ProcessAudioFrame(samples, count, is_voice || in_speech_);
     }
@@ -300,6 +303,7 @@ void SherpaOnnxPerceptionEngine::Reset() {
     in_speech_ = false;
     speech_frames_ = 0;
     silence_frames_ = 0;
+    noise_floor_ = 0.008f;
     manual_text_.clear();
     last_partial_text_.clear();
 

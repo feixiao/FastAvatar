@@ -1,15 +1,21 @@
 package memory
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
-
 type ProfileItem struct {
 	ID        string `json:"id"`
 	Category  string `json:"category"` // identity, preference, habit, work
@@ -32,8 +38,21 @@ type MemoryData struct {
 
 type Vault struct {
 	filePath string
+	encKey   []byte
 	data     MemoryData
 	mu       sync.RWMutex
+}
+
+// SetEncryptionKey sets or clears the AES-256-GCM encryption key for disk persistence.
+func (v *Vault) SetEncryptionKey(key string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if key == "" {
+		v.encKey = nil
+		return
+	}
+	hash := sha256.Sum256([]byte(key))
+	v.encKey = hash[:]
 }
 
 func DefaultVaultPath() string {
@@ -74,6 +93,30 @@ func (v *Vault) Load() error {
 		return err
 	}
 
+	if bytes.HasPrefix(data, []byte("ENC:")) {
+		if v.encKey == nil {
+			return errors.New("memory vault is encrypted, but no encryption key provided")
+		}
+		ciphertext := data[4:]
+		block, err := aes.NewCipher(v.encKey)
+		if err != nil {
+			return err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return err
+		}
+		nonceSize := gcm.NonceSize()
+		if len(ciphertext) < nonceSize {
+			return errors.New("malformed encrypted vault file")
+		}
+		nonce, cipherPayload := ciphertext[:nonceSize], ciphertext[nonceSize:]
+		plaintext, err := gcm.Open(nil, nonce, cipherPayload, nil)
+		if err != nil {
+			return fmt.Errorf("failed to decrypt vault: %w", err)
+		}
+		data = plaintext
+	}
 	var loaded MemoryData
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return err
@@ -89,18 +132,9 @@ func (v *Vault) Load() error {
 }
 
 func (v *Vault) Save() error {
-	v.mu.RLock()
-	data, err := json.MarshalIndent(v.data, "", "  ")
-	v.mu.RUnlock()
-	if err != nil {
-		return err
-	}
-
-	tmpFile := fmt.Sprintf("%s.tmp.%d", v.filePath, time.Now().UnixNano())
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
-		return err
-	}
-	return os.Rename(tmpFile, v.filePath)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.saveUnsafe()
 }
 
 func (v *Vault) AddOrUpdateProfile(category, key, value string) ProfileItem {
@@ -233,6 +267,25 @@ func (v *Vault) saveUnsafe() error {
 	if err != nil {
 		return err
 	}
+
+	if v.encKey != nil {
+		block, err := aes.NewCipher(v.encKey)
+		if err != nil {
+			return err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return err
+		}
+		nonce := make([]byte, gcm.NonceSize())
+		if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+			return err
+		}
+		ciphertext := gcm.Seal(nil, nonce, data, nil)
+		encrypted := append(nonce, ciphertext...)
+		data = append([]byte("ENC:"), encrypted...)
+	}
+
 	tmpFile := fmt.Sprintf("%s.tmp.%d", v.filePath, time.Now().UnixNano())
 	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
 		return err

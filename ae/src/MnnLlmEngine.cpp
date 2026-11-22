@@ -97,9 +97,21 @@ bool MnnLlmEngine::LoadModel(const std::string& model_dir) {
     }
 
 #if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)
-    auto createFn = reinterpret_cast<void*(*)(const std::string&)>(
-        dlsym(mnn_lib_handle_, "_ZN3MNN11Transformer3Llm9createLLMERKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE")
-    );
+    const char* createSymbols[] = {
+        "_ZN3MNN11Transformer3Llm9createLLMERKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE",
+        "_ZN3MNN11Transformer3Llm9createLLMERKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE",
+        "_ZN3MNN11Transformer3Llm9createLLMERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+        "MNN_Transformer_Llm_create"
+    };
+    void* (*createFn)(const std::string&) = nullptr;
+    for (const char* sym : createSymbols) {
+        void* addr = dlsym(mnn_lib_handle_, sym);
+        if (addr) {
+            createFn = reinterpret_cast<void*(*)(const std::string&)>(addr);
+            break;
+        }
+    }
+
     auto loadFn = reinterpret_cast<bool(*)(void*)>(
         dlsym(mnn_lib_handle_, "_ZN3MNN11Transformer3Llm4loadEv")
     );
@@ -210,9 +222,21 @@ void MnnLlmEngine::ResponseStream(const std::string& prompt, std::ostream* out_s
     }
 
 #if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)
-    auto responseFn = reinterpret_cast<void(*)(void*, const std::string&, std::ostream*, const char*, int)>(
-        dlsym(mnn_lib_handle_, "_ZN3MNN11Transformer3Llm8responseERKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEEPNS2_13basic_ostreamIcS5_EEPKci")
-    );
+    const char* responseSymbols[] = {
+        "_ZN3MNN11Transformer3Llm8responseERKNSt6__ndk112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEEPNS2_13basic_ostreamIcS5_EEPKci",
+        "_ZN3MNN11Transformer3Llm8responseERKNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEEPNS2_13basic_ostreamIcS5_EEPKci",
+        "_ZN3MNN11Transformer3Llm8responseERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPSoPKci",
+        "MNN_Transformer_Llm_response"
+    };
+    void (*responseFn)(void*, const std::string&, std::ostream*, const char*, int) = nullptr;
+    for (const char* sym : responseSymbols) {
+        void* addr = dlsym(mnn_lib_handle_, sym);
+        if (addr) {
+            responseFn = reinterpret_cast<void(*)(void*, const std::string&, std::ostream*, const char*, int)>(addr);
+            break;
+        }
+    }
+
     if (!responseFn) {
         LOGE("dlsym failed for MNN Llm::response: %s", dlerror());
         *out_stream << "[错误] MNN 运行时动态符号绑定失败，无法调用 Llm::response 接口。";
@@ -220,26 +244,86 @@ void MnnLlmEngine::ResponseStream(const std::string& prompt, std::ostream* out_s
         return;
     }
 
+    // Stream wrapper for real-time TTFT capture, token counting and thermal throttling
+    class ThrottledCountingStreamBuf : public std::streambuf {
+    public:
+        ThrottledCountingStreamBuf(std::ostream* target, std::atomic<int>& thermal)
+            : target_(target), thermal_(thermal), start_(std::chrono::steady_clock::now()) {}
+        int64_t GetTtft() const { return ttft_ms_; }
+        size_t GetTokens() const { return tokens_; }
+    protected:
+        int_type overflow(int_type ch) override {
+            if (ch != traits_type::eof()) {
+                char c = static_cast<char>(ch);
+                xsputn(&c, 1);
+            }
+            return ch;
+        }
+        std::streamsize xsputn(const char* s, std::streamsize count) override {
+            if (count <= 0) return 0;
+            if (!first_seen_) {
+                first_seen_ = true;
+                ttft_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_).count();
+            }
+            for (std::streamsize i = 0; i < count; ++i) {
+                if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) {
+                    tokens_++;
+                }
+            }
+            int th = thermal_.load(std::memory_order_relaxed);
+            if (th >= 3) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            } else if (th >= 2) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (target_) {
+                target_->write(s, count);
+                target_->flush();
+            }
+            return count;
+        }
+    private:
+        std::ostream* target_{nullptr};
+        std::atomic<int>& thermal_;
+        std::chrono::steady_clock::time_point start_;
+        bool first_seen_{false};
+        int64_t ttft_ms_{0};
+        size_t tokens_{0};
+    };
+
     LOGI("Executing REAL MNN Qwen neural network inference (Prompt length: %zu chars)...", prompt.size());
     auto real_start = std::chrono::steady_clock::now();
-    // 100% 走真实 MNN-LLM 神经网络推理（传入包含系统提示词与历史记忆的完整 ChatML Prompt）
-    responseFn(mnn_instance_, prompt, out_stream, nullptr, 256);
+    ThrottledCountingStreamBuf counting_buf(out_stream, thermal_status_);
+    std::ostream proxy_stream(&counting_buf);
+
+    // 100% 走真实 MNN-LLM 神经网络推理
+    responseFn(mnn_instance_, prompt, &proxy_stream, nullptr, 256);
+
     auto real_end = std::chrono::steady_clock::now();
     int64_t dur = std::chrono::duration_cast<std::chrono::milliseconds>(real_end - real_start).count();
     bool prefix_hit = prefix_warmed_.load(std::memory_order_acquire) &&
                       (!warmed_system_prompt_.empty() && prompt.find(warmed_system_prompt_) != std::string::npos);
+
+    size_t gen_tokens = counting_buf.GetTokens();
+    int64_t actual_ttft = counting_buf.GetTtft();
+    if (actual_ttft == 0 && dur > 0) {
+        actual_ttft = dur / 2;
+    }
+    float actual_tps = (dur > 0 && gen_tokens > 0) ? (static_cast<float>(gen_tokens) * 1000.0f / static_cast<float>(dur)) : 0.0f;
+
     {
         std::lock_guard<std::mutex> lock(stats_mtx_);
-        latest_stats_.ttft_ms = dur > 0 ? (dur / 4) : 25;
-        latest_stats_.prefill_latency_ms = prefix_hit ? 5 : 25;
-        latest_stats_.tokens_per_second = 42.5f;
+        latest_stats_.ttft_ms = actual_ttft;
+        latest_stats_.prefill_latency_ms = prefix_hit ? 5 : actual_ttft;
+        latest_stats_.tokens_per_second = actual_tps;
+        latest_stats_.generated_tokens = gen_tokens;
         latest_stats_.is_prefix_hit = prefix_hit;
         latest_stats_.engine_name = "MNN-LLM (Real Qwen-0.5B Active)";
     }
-    LOGI("Real MNN neural network inference finished in %lld ms (Prefix Hit: %s)",
-         static_cast<long long>(dur), prefix_hit ? "true" : "false");
+    LOGI("Real MNN neural network inference finished in %lld ms (TTFT: %lld ms, Tokens: %zu, TPS: %.1f, Prefix Hit: %s)",
+         static_cast<long long>(dur), static_cast<long long>(actual_ttft), gen_tokens, actual_tps, prefix_hit ? "true" : "false");
 #endif
 }
-
 
 } // namespace audio_agent

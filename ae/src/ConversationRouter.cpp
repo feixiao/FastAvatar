@@ -1,4 +1,5 @@
 #include "ConversationRouter.hpp"
+#include "TinyIntentClassifier.hpp"
 
 namespace avatar_harness {
 
@@ -15,13 +16,9 @@ const char* ExecutionRouteToString(ExecutionRoute route) {
     }
 }
 
-static bool IsComplexQuery(const std::string& query) {
-    // 复杂逻辑特征：长句、代码、翻译、长篇写作、深度推理
-    if (query.size() > 60) return true;
-    if (query.find("写一段代码") != std::string::npos || query.find("编写代码") != std::string::npos) return true;
-    if (query.find("翻译成英文") != std::string::npos || query.find("翻译为") != std::string::npos) return true;
-    if (query.find("深度分析") != std::string::npos || query.find("请教你一个问题") != std::string::npos) return true;
-    return false;
+// Legacy query length helper for extreme length overflow
+static inline bool IsExtremeLengthOverflow(const std::string& query) {
+    return query.size() > 200;
 }
 
 RouteDecision ConversationRouter::DecideRoute(const std::string& query, bool is_cloud_enabled, bool is_offline) {
@@ -87,11 +84,12 @@ RouteDecision ConversationRouter::DecideRoute(const std::string& query, bool is_
         return decision;
     }
 
-    if (IsComplexQuery(query)) {
+    auto classification = audio_agent::TinyIntentClassifier::Classify(query, last_route_, last_domain_);
+    if (classification.need_deep_reasoning || IsExtremeLengthOverflow(query)) {
         decision.route = ExecutionRoute::CLOUD_GATEWAY;
-        decision.reason = "Complex reasoning or long context, routed to Cloud Gateway";
+        decision.reason = std::string(classification.domain_name) + ": " + classification.reason;
         last_route_ = "CLOUD_GATEWAY";
-        last_domain_ = "dialog.open_ended";
+        last_domain_ = classification.domain_name;
         return decision;
     }
 

@@ -63,6 +63,7 @@ private:
     bool in_speech_{false};
     int speech_frames_{0};
     int silence_frames_{0};
+    float noise_floor_{0.008f};
     std::string manual_text_;
     std::string last_partial_text_;
 
