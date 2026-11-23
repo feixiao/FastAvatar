@@ -407,6 +407,35 @@ func TestFastPathPatrolRoamAction(t *testing.T) {
 	}
 }
 
+func TestFastPathPetStopAction(t *testing.T) {
+	mockTTS := &testTrackingSynth{}
+	coord := orchestrator.NewCoordinator("test-sess-stop")
+	fp := NewFastPathHandler(nil, nil)
+	player := NewSpeechPlayer(mockTTS)
+	runner := &mockTaskRunner{}
+	manager := NewManager(coord, fp, player, runner)
+
+	var capturedAction PetActionPayload
+	manager.SetPetActionCallback(func(act PetActionPayload) {
+		capturedAction = act
+	})
+
+	_, err := manager.Submit(context.Background(), orchestrator.UserInput{
+		InputType: orchestrator.InputTypeVoice,
+		Text:      "别动，停下",
+		Stability: orchestrator.StabilityFinal,
+	})
+	if err != nil {
+		t.Fatalf("Submit error: %v", err)
+	}
+	if capturedAction.Action != "stop" || capturedAction.Cue != "idle" {
+		t.Fatalf("expected action 'stop' cue 'idle', got %+v", capturedAction)
+	}
+	if len(mockTTS.spoken) != 0 {
+		t.Fatalf("expected stop to be silent, but got: %v", mockTTS.spoken)
+	}
+}
+
 func TestFastPathLocalOnlyAndOfflineHandling(t *testing.T) {
 	mockTTS := &testTrackingSynth{}
 	coord := orchestrator.NewCoordinator("test-sess")

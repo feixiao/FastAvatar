@@ -99,6 +99,8 @@ AE_API char* ae_arbitrate_intent(const char* query);
 AE_API char* ae_dispatch_intent(const char* query);
 AE_API char* ae_dispatch_intent_context(const char* query, const char* last_route, const char* last_domain);
 AE_API void ae_free_string(char* str);
+AE_API char* ae_arbitrate_action(const char* query);
+AE_API char* ae_get_device_affinity_info(void);
 
 // -------------------------------------------------------------
 // 6. 流式微切句断句器组件

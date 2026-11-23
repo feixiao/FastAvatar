@@ -118,6 +118,34 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeDestroy(
     jlong handle
 );
 
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTtsModel(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring model_dir,
+    jstring vits_model,
+    jstring tokens,
+    jstring lexicon,
+    jstring data_dir
+);
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsVoice(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jint sid
+);
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsSpeed(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jfloat speed
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -197,6 +197,9 @@ func buildPetActionResponse(act, cue, move string) (PetActionPayload, string) {
 		confirm = "喵呜~"
 		msg = "罗小黑仰起小脑袋软软地叫了一声：喵呜~"
 		xp = 3
+	case "stop":
+		msg = "罗小黑原地立定，好奇地看着你~"
+		xp = 2
 	}
 	return PetActionPayload{
 		Action:  act,

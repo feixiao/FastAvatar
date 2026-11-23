@@ -197,7 +197,7 @@ func mapCoreActionToPresentation(coreAction, direction string) (cue string, petA
 	case "move_forward":
 		return "running", "roam"
 	case "stop":
-		return "failed", "failed"
+		return "idle", "stop"
 	case "greet":
 		return "waving", "wave"
 	case "celebrate":

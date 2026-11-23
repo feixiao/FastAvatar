@@ -195,6 +195,27 @@ func resolveActionTag(tag string) interaction.PetActionPayload {
 			Message: "软软地叫了一声：喵呜~",
 			XP:      3,
 		}
+	case "roll":
+		return interaction.PetActionPayload{
+			Action:  "roll",
+			Cue:     "jumping",
+			Message: "罗小黑欢快地在地上打了个滚！",
+			XP:      3,
+		}
+	case "stop":
+		return interaction.PetActionPayload{
+			Action:  "stop",
+			Cue:     "idle",
+			Message: "原地立定，好奇地看着你~",
+			XP:      2,
+		}
+	case "pet":
+		return interaction.PetActionPayload{
+			Action:  "pet",
+			Cue:     "jumping",
+			Message: "舒服地贴了贴你，尾巴轻轻摇晃~",
+			XP:      3,
+		}
 	default:
 		return interaction.PetActionPayload{
 			Action:  norm,
@@ -211,14 +232,26 @@ func inferActionFromText(query, reply string) string {
 	if strings.Contains(combined, "蹲下") || strings.Contains(combined, "坐下") || strings.Contains(combined, "趴下") || strings.Contains(combined, "躺下") {
 		return "sit"
 	}
-	if strings.Contains(combined, "跳一下") || strings.Contains(combined, "跳一个") || strings.Contains(combined, "翻跟头") || strings.Contains(combined, "跳舞") {
+	if strings.Contains(combined, "打滚") || strings.Contains(combined, "滚一圈") || strings.Contains(combined, "翻滚") {
+		return "roll"
+	}
+	if strings.Contains(combined, "跳一下") || strings.Contains(combined, "跳一个") || strings.Contains(combined, "翻跟头") || strings.Contains(combined, "跳舞") || strings.Contains(combined, "转圈") {
 		return "jump"
 	}
-	if strings.Contains(combined, "小鱼干") || strings.Contains(combined, "干饭") || strings.Contains(combined, "吃鱼") {
+	if strings.Contains(combined, "小鱼干") || strings.Contains(combined, "干饭") || strings.Contains(combined, "吃鱼") || strings.Contains(combined, "吃东西") || strings.Contains(combined, "投喂") {
 		return "feed"
 	}
 	if strings.Contains(combined, "挥手") || strings.Contains(combined, "打招呼") || strings.Contains(combined, "挥挥爪") || strings.Contains(combined, "握手") {
 		return "wave"
+	}
+	if strings.Contains(combined, "摸摸头") || strings.Contains(combined, "真棒") || strings.Contains(combined, "贴贴") || strings.Contains(combined, "抱抱") {
+		return "pet"
+	}
+	if strings.Contains(combined, "别动") || strings.Contains(combined, "停下") || strings.Contains(combined, "定住") || strings.Contains(combined, "立定") {
+		return "stop"
+	}
+	if strings.Contains(combined, "叫一声") || strings.Contains(combined, "喵") || strings.Contains(combined, "学猫叫") {
+		return "meow"
 	}
 	if strings.Contains(combined, "巡视") || strings.Contains(combined, "巡逻") || strings.Contains(combined, "向右") {
 		return "roam_right"

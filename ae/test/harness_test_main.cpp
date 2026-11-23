@@ -468,6 +468,17 @@ void TestHarnessCApi() {
     ASSERT_TRUE(chunk_sent.find("你好呀") != std::string::npos);
     ASSERT_TRUE(chunk_sent.find("[ACTION") == std::string::npos);
     ae_chunker_destroy(chunker);
+
+    // 验证 ae_arbitrate_action 与 ae_get_device_affinity_info C-API
+    char* act_json = ae_arbitrate_action("翻个跟头跳一下");
+    ASSERT_TRUE(act_json != nullptr);
+    ASSERT_TRUE(std::string(act_json).find("\"action\":\"jump\"") != std::string::npos);
+    ae_free_string(act_json);
+
+    char* affinity_json = ae_get_device_affinity_info();
+    ASSERT_TRUE(affinity_json != nullptr);
+    ASSERT_TRUE(std::string(affinity_json).find("big_cores") != std::string::npos);
+    ae_free_string(affinity_json);
     fs::remove_all(test_dir);
     std::cout << "[PASS] Pure C-API passed." << std::endl;
 }

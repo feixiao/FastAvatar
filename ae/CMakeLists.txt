@@ -37,6 +37,7 @@ set(AE_SOURCES
     src/AudioAgentPipeline.cpp
     src/MnnLlmEngine.cpp
     src/SherpaOnnxPerceptionEngine.cpp
+    src/SherpaOnnxTtsEngine.cpp
     src/EmotionPerceptor.cpp
     src/CompanionPersona.cpp
     src/MemoryStore.cpp

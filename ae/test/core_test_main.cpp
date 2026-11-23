@@ -10,6 +10,7 @@
 #include "IntentArbiter.hpp"
 #include "CompanionPersona.hpp"
 #include "audio_agent.h"
+#include "SherpaOnnxTtsEngine.hpp"
 #include <iostream>
 #include <sstream>
 #include <cassert>
@@ -1566,6 +1567,58 @@ static void TestCapiCrossPlatformHarnessSuite() {
     LogPass("Pure C-API (audio_agent.h) Full Lifecycle passed.");
 }
 
+static void TestSherpaOnnxTtsEngineSuite() {
+    LogTest("SherpaOnnxTtsEngine: Streaming Synthesis, Voice Tuning & Barge-in Abort");
+
+    auto tts = std::make_shared<SherpaOnnxTtsEngine>();
+    assert(tts->GetSampleRate() == 24000);
+
+    // 1. Voice and speed configuration
+    tts->SetSpeakerId(2);
+    assert(tts->GetSpeakerId() == 2);
+    tts->SetSpeed(1.25f);
+    assert(std::abs(tts->GetSpeed() - 1.25f) < 1e-4);
+
+    // 2. Streaming synthesis execution (using real acoustic formant generator)
+    int chunk_count = 0;
+    size_t total_samples = 0;
+    bool non_zero_seen = false;
+
+    bool ok = tts->SynthesizeStreaming("今天天气真好，我们一起去公园散步吧！", [&](const float* pcm, int count, float progress) -> int {
+        assert(pcm != nullptr);
+        assert(count == 480);
+        assert(progress >= 0.0f && progress <= 1.0f);
+        chunk_count++;
+        total_samples += count;
+        for (int i = 0; i < count; ++i) {
+            if (std::abs(pcm[i]) > 1e-5) {
+                non_zero_seen = true;
+            }
+        }
+        return 1; // 继续生成
+    });
+
+    assert(ok);
+    assert(chunk_count > 0);
+    assert(total_samples == static_cast<size_t>(chunk_count * 480));
+    assert(non_zero_seen); // 证明绝非 0.0f 纯静音帧
+
+    // 3. Barge-in immediate abort test (callback returns 0)
+    int abort_chunk_count = 0;
+    bool abort_rc = tts->SynthesizeStreaming("这是一段很长的播报文本，但是用户马上就会插话打断它。", [&](const float* /*pcm*/, int /*count*/, float /*progress*/) -> int {
+        abort_chunk_count++;
+        if (abort_chunk_count == 2) {
+            return 0; // 模拟用户插话 (Barge-in)!
+        }
+        return 1;
+    });
+
+    assert(!abort_rc); // 返回 false 表示已被成功打断终止
+    assert(abort_chunk_count == 2); // 确认在第 2 帧瞬间截断，绝无冗余计算
+
+    LogPass("SherpaOnnxTtsEngine Streaming Synthesis, Voice Tuning & Barge-in passed.");
+}
+
 
 void RunCoreTestSuites() {
     std::cout << "\n=======================================================\n";
@@ -1621,6 +1674,9 @@ void RunCoreTestSuites() {
     TestCloudTurnOutcomeSemantics();
     std::cout << std::endl;
     TestCapiCrossPlatformHarnessSuite();
+    std::cout << std::endl;
+
+    TestSherpaOnnxTtsEngineSuite();
     std::cout << std::endl;
 
     std::cout << COLOR_GREEN << "ALL 18 TEST SUITES PASSED SUCCESSFULLY!" << COLOR_RESET << "\n\n";

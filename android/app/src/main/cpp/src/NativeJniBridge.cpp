@@ -4,6 +4,7 @@
 #include "MnnLlmEngine.hpp"
 #include "MockCloudLlmEngine.hpp"
 #include "SherpaOnnxPerceptionEngine.hpp"
+#include "SherpaOnnxTtsEngine.hpp"
 #include "IntentArbiter.hpp"
 #include <android/log.h>
 
@@ -13,29 +14,6 @@
 
 namespace audio_agent {
 
-/**
- * @brief 仿真语音合成引擎（DemoTtsEngine）
- * 
- * 作用：以 20ms（480 采样点）为周期产生静音帧，用于驱动 Oboe 播音时钟步进，免除刺耳正弦蜂鸣声。
- */
-class DemoTtsEngine : public ISpeechSynthesisEngine {
-public:
-    bool SynthesizeStreaming(const std::string& text, AudioChunkCallback callback) override {
-        const int CHUNK_SIZE = 480; // 24kHz 下 20ms 采样数
-        std::vector<float> pcm(CHUNK_SIZE, 0.0f);
-        size_t num_chunks = std::max<size_t>(3, (text.size() / 3) * 2);
-        if (num_chunks > 15) num_chunks = 15;
-
-        for (size_t c = 0; c < num_chunks; ++c) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            int rc = callback(pcm.data(), CHUNK_SIZE, static_cast<float>(c + 1) / num_chunks);
-            if (rc == 0) return false; // 用户插话打断，立即退出合成
-        }
-        return true;
-    }
-
-    int32_t GetSampleRate() const override { return 24000; }
-};
 
 /**
  * @brief JNI 桥接上下文：持有 JavaVM 指针、回调 GlobalRef 与流水线对象实例
@@ -46,6 +24,7 @@ struct JniBridgeContext {
     std::shared_ptr<AudioAgentPipeline> pipeline;
     std::shared_ptr<MnnLlmEngine> mnn_llm;
     std::shared_ptr<MockCloudLlmEngine> cloud_llm;
+    std::shared_ptr<SherpaOnnxTtsEngine> tts;
     jmethodID mid_on_llm_stats{nullptr};
 
     jmethodID mid_on_state_changed{nullptr};
@@ -129,8 +108,8 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeCreate(
     auto perception = std::make_shared<SherpaOnnxPerceptionEngine>();
     ctx->mnn_llm = std::make_shared<MnnLlmEngine>();
     ctx->cloud_llm = std::make_shared<MockCloudLlmEngine>();
-    auto tts = std::make_shared<DemoTtsEngine>();
-
+    ctx->tts = std::make_shared<SherpaOnnxTtsEngine>();
+    auto tts = ctx->tts;
     // 预热 MNN-LLM 系统前缀缓存
     ctx->mnn_llm->WarmupPrefix(sys_prompt);
 
@@ -518,6 +497,56 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeDestroy(
             env->DeleteGlobalRef(ctx->listener_global_ref);
         }
         delete ctx;
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTtsModel(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring model_dir,
+    jstring vits_model,
+    jstring tokens,
+    jstring lexicon,
+    jstring data_dir
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (!ctx || !ctx->tts) return JNI_FALSE;
+
+    std::string s_dir = model_dir ? env->GetStringUTFChars(model_dir, nullptr) : "";
+    std::string s_vits = vits_model ? env->GetStringUTFChars(vits_model, nullptr) : "";
+    std::string s_tok = tokens ? env->GetStringUTFChars(tokens, nullptr) : "";
+    std::string s_lex = lexicon ? env->GetStringUTFChars(lexicon, nullptr) : "";
+    std::string s_data = data_dir ? env->GetStringUTFChars(data_dir, nullptr) : "";
+
+    bool success = ctx->tts->LoadModel(s_dir, s_vits, s_tok, s_lex, s_data);
+    return success ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsVoice(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint sid
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (ctx && ctx->tts) {
+        ctx->tts->SetSpeakerId(sid);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsSpeed(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat speed
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (ctx && ctx->tts) {
+        ctx->tts->SetSpeed(speed);
     }
 }
 

@@ -8,6 +8,7 @@
 #include "SherpaOnnxPerceptionEngine.hpp"
 #include "platform/PosixFileSystem.hpp"
 #include "platform/MockHttpClient.hpp"
+#include "CpuAffinity.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -220,6 +221,36 @@ char* ae_dispatch_intent_context(const char* query, const char* last_route, cons
 
 void ae_free_string(char* str) {
     if (str) free(str);
+}
+char* ae_arbitrate_action(const char* query) {
+    if (!query) return DuplicateString(R"({"action":"unknown","matched":false})");
+    ActionCommand act = IntentArbiter::ArbitrateAction(query);
+    if (act.type == ActionType::UNKNOWN) {
+        return DuplicateString(R"({"action":"unknown","matched":false})");
+    }
+    std::string json = R"({"action":")" + std::string(act.action_name) +
+                       R"(","direction":")" + std::string(act.motion.direction) +
+                       R"(","distance":)" + std::to_string(act.motion.distance) +
+                       R"(,"confidence":)" + std::to_string(act.confidence) +
+                       R"(,"matched":true})";
+    return DuplicateString(json);
+}
+
+char* ae_get_device_affinity_info(void) {
+    auto big = audio_agent::DetectTopPerformanceCores(4);
+    auto little = audio_agent::DetectEfficiencyCores(2);
+    std::string s = R"({"big_cores":[)";
+    for (size_t i = 0; i < big.size(); ++i) {
+        s += std::to_string(big[i]);
+        if (i + 1 < big.size()) s += ",";
+    }
+    s += R"(],"little_cores":[)";
+    for (size_t i = 0; i < little.size(); ++i) {
+        s += std::to_string(little[i]);
+        if (i + 1 < little.size()) s += ",";
+    }
+    s += "]}";
+    return DuplicateString(s);
 }
 
 // -------------------------------------------------------------
