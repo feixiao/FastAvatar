@@ -23,6 +23,7 @@ endif()
 # Header include search directories
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/onnxruntime
 )
 
 # AI Audio Engine Unified Source Files
@@ -38,6 +39,8 @@ set(AE_SOURCES
     src/MnnLlmEngine.cpp
     src/SherpaOnnxPerceptionEngine.cpp
     src/SherpaOnnxTtsEngine.cpp
+    src/TextFrontend.cpp
+    src/TinyVocaTtsEngine.cpp
     src/EmotionPerceptor.cpp
     src/CompanionPersona.cpp
     src/MemoryStore.cpp
@@ -92,6 +95,14 @@ add_executable(ae_cli
     ${AE_SOURCES}
     cli/main.cpp
 )
+# 6. Standalone Native TinyVoca TTS Tool & Daemon
+add_executable(tiny_voca_tts
+    src/TextFrontend.cpp
+    src/TinyVocaTtsEngine.cpp
+    cli/tiny_voca_cli.cpp
+)
+set_target_properties(tiny_voca_tts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bin")
+
 
 if(ANDROID)
     target_link_libraries(ae android log OpenSLES)
@@ -107,6 +118,7 @@ elseif(APPLE)
     target_link_libraries(ae_test "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_bench "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
     target_link_libraries(ae_cli "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+    target_link_libraries(tiny_voca_tts "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
 
 # Terminal line editing & command history support (libedit / readline)
 if(APPLE)

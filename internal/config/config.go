@@ -115,11 +115,11 @@ var (
 			},
 		},
 		TTS: TTSConfig{
-			Engine:   "sherpa_onnx",
-			Voice:    "whale",
+			Engine:   "tiny_voca",
+			Voice:    "girlfriend",
 			Rate:     180,
-			BinPath:  "bin/sherpa-onnx-offline-tts-play",
-			ModelDir: "models/kokoro-int8-multi-lang-v1_0",
+			BinPath:  "bin/tiny-voca-tts",
+			ModelDir: "models/tiny-voca-zh",
 		},
 		LocalGGUF:   "models/qwen2.5-1.5b-instruct-q4.gguf",
 		ASR: ASRConfig{

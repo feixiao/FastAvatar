@@ -183,12 +183,22 @@ func NewApp() *App {
 				synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
 			}
 		}
-	} else if synth == nil && cfg.TTS.Engine == "mac_say" {
+	}
+
+	if synth == nil {
+		if tvSynth, err := tts.NewResidentTinyVocaSynthesizer("", "models/tiny-voca-zh"); err == nil {
+			tvSynth.SetVoice(activeVoice)
+			tvSynth.SetRate(activeRate)
+			synth = tvSynth
+			fmt.Println("[TTS] 自动加载 Resident TinyVoca-zh 原生端侧语音合成引擎 (<30ms RTF)")
+		}
+	}
+
+	if synth == nil && cfg.TTS.Engine == "mac_say" {
 		synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
 	} else if synth == nil {
 		synth = tts.NewMockSynthesizer()
 	}
-
 	pipe := engine.NewPipeline(cfg, synth, vault, personaMgr, bondMgr)
 
 	// 统一绑定云端网关客户端 (端侧不持有云端大模型 API Key，复杂推理收拢至网关 :8088)

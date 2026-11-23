@@ -33,6 +33,9 @@ type workerEvent struct {
 // ResidentTinyVocaSynthesizer maintains a persistent tiny-voca-zh worker daemon,
 // avoiding per-sentence process fork overhead and enabling sub-30ms TTS synthesis.
 type ResidentTinyVocaSynthesizer struct {
+	isNative    bool
+	daemonBin   string
+	modelDir    string
 	pythonBin   string
 	scriptPath  string
 	weightsDir  string
@@ -47,45 +50,88 @@ type ResidentTinyVocaSynthesizer struct {
 	activeReqID string
 	activeChan  chan workerEvent
 }
-
 // NewResidentTinyVocaSynthesizer creates and starts a resident tiny-voca-zh synthesis engine.
-func NewResidentTinyVocaSynthesizer(pythonBin, weightsDir string) (*ResidentTinyVocaSynthesizer, error) {
-	if pythonBin == "" {
-		// Prefer tiny-voca-zh venv python if available
-		venvPython := "/Users/fx/wk/github/tiny-voca-zh/.venv/bin/python"
-		if _, err := os.Stat(venvPython); err == nil {
-			pythonBin = venvPython
-		} else {
-			pythonBin = "python3"
-		}
-	}
-	if weightsDir == "" {
-		weightsDir = "/Users/fx/wk/github/tiny-voca-zh/weights"
-	}
+// It prioritizes the native C++ binary (bin/tiny-voca-tts) over python, eliminating any Python runtime dependency.
+func NewResidentTinyVocaSynthesizer(binPath, modelDir string) (*ResidentTinyVocaSynthesizer, error) {
+	var isNative bool
+	var daemonBin string
 
-	// Find worker script in multiple common locations
-	scriptCandidates := []string{
-		"tiny_voca_worker.py",
-		"internal/tts/tiny_voca_worker.py",
-		"../../internal/tts/tiny_voca_worker.py",
-		filepath.Join(".", "internal", "tts", "tiny_voca_worker.py"),
+	// 1. Check for native standalone executable
+	nativeCandidates := []string{
+		binPath,
+		"bin/tiny-voca-tts",
+		"bin/tiny_voca_tts",
+		"../../bin/tiny-voca-tts",
+		"../../bin/tiny_voca_tts",
 	}
-	var scriptPath string
-	for _, p := range scriptCandidates {
-		absP, _ := filepath.Abs(p)
-		if _, err := os.Stat(absP); err == nil {
-			scriptPath = absP
+	for _, c := range nativeCandidates {
+		if c == "" || strings.HasSuffix(c, ".py") {
+			continue
+		}
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			isNative = true
+			daemonBin = c
 			break
 		}
 	}
-	if scriptPath == "" {
-		scriptPath = "internal/tts/tiny_voca_worker.py"
+
+	// 2. Resolve model directory
+	resolvedModelDir := modelDir
+	modelCandidates := []string{
+		modelDir,
+		"models/tiny-voca-zh",
+		"../../models/tiny-voca-zh",
+		"/Users/fx/wk/github/tiny-voca-zh/weights",
+	}
+	for _, m := range modelCandidates {
+		if m == "" {
+			continue
+		}
+		if fi, err := os.Stat(m); err == nil && fi.IsDir() {
+			resolvedModelDir = m
+			break
+		}
+	}
+	if resolvedModelDir == "" {
+		resolvedModelDir = "models/tiny-voca-zh"
+	}
+
+	var pythonBin, scriptPath string
+	if !isNative {
+		pythonBin = binPath
+		if pythonBin == "" || !strings.Contains(pythonBin, "python") {
+			venvPython := "/Users/fx/wk/github/tiny-voca-zh/.venv/bin/python"
+			if _, err := os.Stat(venvPython); err == nil {
+				pythonBin = venvPython
+			} else {
+				pythonBin = "python3"
+			}
+		}
+		scriptCandidates := []string{
+			"tiny_voca_worker.py",
+			"internal/tts/tiny_voca_worker.py",
+			"../../internal/tts/tiny_voca_worker.py",
+			filepath.Join(".", "internal", "tts", "tiny_voca_worker.py"),
+		}
+		for _, p := range scriptCandidates {
+			absP, _ := filepath.Abs(p)
+			if _, err := os.Stat(absP); err == nil {
+				scriptPath = absP
+				break
+			}
+		}
+		if scriptPath == "" {
+			scriptPath = "internal/tts/tiny_voca_worker.py"
+		}
 	}
 
 	s := &ResidentTinyVocaSynthesizer{
+		isNative:   isNative,
+		daemonBin:  daemonBin,
+		modelDir:   resolvedModelDir,
 		pythonBin:  pythonBin,
 		scriptPath: scriptPath,
-		weightsDir: weightsDir,
+		weightsDir: resolvedModelDir,
 		voice:      "F1",
 		speed:      1.0,
 	}
@@ -98,7 +144,12 @@ func NewResidentTinyVocaSynthesizer(pythonBin, weightsDir string) (*ResidentTiny
 }
 
 func (s *ResidentTinyVocaSynthesizer) startDaemon() error {
-	cmd := exec.Command(s.pythonBin, s.scriptPath, s.weightsDir)
+	var cmd *exec.Cmd
+	if s.isNative {
+		cmd = exec.Command(s.daemonBin, "--daemon", "-m", s.modelDir)
+	} else {
+		cmd = exec.Command(s.pythonBin, s.scriptPath, s.weightsDir)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -290,15 +341,15 @@ func (s *ResidentTinyVocaSynthesizer) SetVoice(voice string) {
 	defer s.mu.Unlock()
 	v := strings.TrimSpace(voice)
 	switch strings.ToLower(v) {
-	case "whale", "f3", "shaonv":
+	case "whale", "f3", "shaonv", "45", "66":
 		s.voice = "F3"
-	case "companion", "f2", "yujie":
+	case "companion", "f2", "yujie", "47", "10":
 		s.voice = "F2"
-	case "girlfriend", "f1", "sweet", "ting-ting", "tingting":
+	case "girlfriend", "f1", "sweet", "ting-ting", "tingting", "46":
 		s.voice = "F1"
-	case "jarvis", "m1", "male":
+	case "jarvis", "m1", "male", "50", "0":
 		s.voice = "M1"
-	case "roaster":
+	case "roaster", "49", "3":
 		s.voice = "ROASTER"
 	default:
 		s.voice = v

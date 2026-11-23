@@ -11,6 +11,8 @@
 #include "CompanionPersona.hpp"
 #include "audio_agent.h"
 #include "SherpaOnnxTtsEngine.hpp"
+#include "TinyVocaTtsEngine.hpp"
+#include "TextFrontend.hpp"
 #include <iostream>
 #include <sstream>
 #include <cassert>
@@ -1618,6 +1620,74 @@ static void TestSherpaOnnxTtsEngineSuite() {
 
     LogPass("SherpaOnnxTtsEngine Streaming Synthesis, Voice Tuning & Barge-in passed.");
 }
+static void TestTinyVocaTtsEngineSuite() {
+    LogTest("TinyVocaTtsEngine & TextFrontend: G2P, 24kHz Synthesis & Barge-in");
+
+    // 1. TextFrontend tests
+    TextFrontend fe;
+    assert(fe.Load("models/tiny-voca-zh/config.json", "models/tiny-voca-zh/pinyin_dict.json") ||
+           fe.Load("../../models/tiny-voca-zh/config.json", "../../models/tiny-voca-zh/pinyin_dict.json"));
+    assert(fe.IsLoaded());
+
+    // Pinyin decomposition
+    auto [init1, fin1, tone1] = TextFrontend::SplitPinyin("hao3");
+    assert(init1 == "h" && fin1 == "ao" && tone1 == 3);
+
+    auto [init2, fin2, tone2] = TextFrontend::SplitPinyin("lv4");
+    assert(init2 == "l" && fin2 == "v" && tone2 == 4);
+
+    // Number normalization
+    std::string norm = TextFrontend::NormalizeNumbers("2026年 10:30 100元 50%");
+    assert(norm.find("年") != std::string::npos);
+    assert(norm.find("点") != std::string::npos);
+    assert(norm.find("元") != std::string::npos);
+    assert(norm.find("百分之") != std::string::npos);
+
+    // Sentence segmentation
+    auto sents = TextFrontend::SplitSentences("你好呀！今天想聊点什么呢？好的。");
+    assert(sents.size() == 3);
+
+    // 2. Engine tests
+    auto tts = std::make_shared<TinyVocaTtsEngine>();
+    assert(tts->GetSampleRate() == 24000);
+
+    bool loaded = tts->LoadModel("models/tiny-voca-zh") || tts->LoadModel("../../models/tiny-voca-zh");
+    assert(loaded);
+    assert(tts->IsModelLoaded());
+
+    tts->SetVoice("GIRLFRIEND");
+    assert(tts->GetVoice() == "GIRLFRIEND");
+    tts->SetSpeed(1.1f);
+    assert(std::abs(tts->GetSpeed() - 1.1f) < 1e-4);
+
+    // Direct synthesis
+    std::vector<float> audio;
+    bool synth_ok = tts->Synthesize("你好呀，测试原生端侧语音合成。", audio);
+    assert(synth_ok);
+    assert(!audio.empty());
+    float peak = 0.0f;
+    for (float s : audio) {
+        if (std::abs(s) > peak) peak = std::abs(s);
+    }
+    assert(peak <= 1.0f);
+
+    // Streaming synthesis with barge-in interruption at chunk 2
+    int streamed_chunks = 0;
+    bool abort_ok = tts->SynthesizeStreaming("这是一段用于测试流式生成与实时打断的语音，用户会立即插话打断。", [&](const float* pcm, int count, float progress) -> int {
+        assert(pcm != nullptr);
+        assert(count == 480);
+        streamed_chunks++;
+        if (streamed_chunks == 2) {
+            return 0; // Barge-in interrupt
+        }
+        return 1;
+    });
+    assert(!abort_ok);
+    assert(streamed_chunks == 2);
+
+    LogPass("TinyVocaTtsEngine & TextFrontend passed successfully.");
+}
+
 
 
 void RunCoreTestSuites() {
@@ -1677,6 +1747,8 @@ void RunCoreTestSuites() {
     std::cout << std::endl;
 
     TestSherpaOnnxTtsEngineSuite();
+    std::cout << std::endl;
+    TestTinyVocaTtsEngineSuite();
     std::cout << std::endl;
 
     std::cout << COLOR_GREEN << "ALL 18 TEST SUITES PASSED SUCCESSFULLY!" << COLOR_RESET << "\n\n";
