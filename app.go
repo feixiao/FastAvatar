@@ -150,7 +150,7 @@ func NewApp() *App {
 			binPath = "bin/sherpa-onnx-offline-tts-play"
 		}
 		modelDir := cfg.TTS.ModelDir
-		if modelDir == "" {
+		if modelDir == "" || modelDir == "models/vits-zh-aishell3" {
 			if _, err := os.Stat("models/kokoro-int8-multi-lang-v1_0"); err == nil {
 				modelDir = "models/kokoro-int8-multi-lang-v1_0"
 			} else {
