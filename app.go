@@ -36,9 +36,10 @@ type App struct {
 	skinMgr     *skin.Manager
 	asrEngine   asr.Engine
 	synth       tts.Synthesizer
-	mu          sync.Mutex
-	isExpanded  bool
-	lastVAD     time.Time
+	mu                sync.Mutex
+	isExpanded        bool
+	lastVAD           time.Time
+	speakingStartTime time.Time
 }
 func (a *App) emitEvent(eventName string, data ...interface{}) {
 	if a.ctx != nil {
@@ -215,6 +216,11 @@ func (a *App) startup(ctx context.Context) {
 	// 注册 Pipeline 事件广播
 	a.pipeline.SetCallbacks(func(s engine.State) {
 		fmt.Printf("[状态流转] -> %s\n", s)
+		if s == engine.StateSpeaking {
+			a.mu.Lock()
+			a.speakingStartTime = time.Now()
+			a.mu.Unlock()
+		}
 		if a.asrEngine != nil {
 			_ = a.asrEngine.SetSpeaking(s == engine.StateSpeaking)
 		}
@@ -295,7 +301,12 @@ func (a *App) startup(ctx context.Context) {
 			}
 			if speaking {
 				if a.pipeline.State() == engine.StateSpeaking {
-					a.pipeline.Interrupt()
+					a.mu.Lock()
+					speakingAge := now.Sub(a.speakingStartTime)
+					a.mu.Unlock()
+					if speakingAge >= 350*time.Millisecond {
+						a.pipeline.Interrupt()
+					}
 				}
 				if a.pipeline.State() == engine.StateIdle {
 					a.emitEvent("avatar:state", "listening")

@@ -72,6 +72,16 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         let inputNode = audioEngine.inputNode
         audioConverter = nil
 
+        if #available(macOS 10.15, *) {
+            if !inputNode.isVoiceProcessingEnabled {
+                do {
+                    try inputNode.setVoiceProcessingEnabled(true)
+                } catch {
+                    fputs("[avatar-asr] Re-enable VoiceProcessingIO note: \(error.localizedDescription)\n", stderr)
+                }
+            }
+        }
+
         // Passing format: nil uses the bus's natural hardware format and prevents NSException format mismatch crashes
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.processAudioBuffer(buffer)
@@ -82,7 +92,7 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             try audioEngine.start()
             let currentFormat = inputNode.outputFormat(forBus: 0)
             fputs("[avatar-asr] Audio engine restarted with format: \(currentFormat)\n", stderr)
-            if mode == "hands_free" {
+            if mode == "hands_free" || (mode == "ptt" && isPttActive) {
                 startRecognitionSession()
             }
         } catch {
@@ -260,15 +270,16 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
         let speechThreshold = max(Float(0.006), noiseFloor * 2.2)
         let isVoiceActive = rms > speechThreshold
+        let userSpeaking = isAvatarSpeaking ? (isVoiceActive && rms > max(Float(0.012), noiseFloor * 2.5)) : (hasSpeech || isVoiceActive)
 
         if rms > 0.0015 {
-            sendJSON(["event": "vad", "speaking": hasSpeech || isVoiceActive, "energy": rms])
+            sendJSON(["event": "vad", "speaking": userSpeaking, "energy": rms])
         }
 
         // 2. Hardware VoiceProcessingIO automatically cancels avatar speaker echo.
         // For barge-in during avatar speech, detect genuine user conversational voice:
         if isAvatarSpeaking {
-            if isVoiceActive && rms > max(Float(0.012), noiseFloor * 2.5) {
+            if userSpeaking {
                 sendJSON(["event": "barge_in", "text": ""])
             }
             return
@@ -277,13 +288,27 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         // 3. Convert input buffer to 16kHz mono buffer
         let inputFormat = buffer.format
         if inputFormat.sampleRate == 16000 && inputFormat.channelCount == 1 {
-            // WH-1000XM4 / Bluetooth HFP native 16kHz mono: bypass converter directly
+            // Native 16kHz mono: bypass converter directly
             if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
                 recognitionRequest?.append(buffer)
+            }
+        } else if inputFormat.sampleRate == 16000,
+                  let ch0 = buffer.floatChannelData?[0],
+                  let monoBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: buffer.frameLength) {
+            // VoiceProcessingIO 16kHz multi-channel (channel 0 is voice-processed speech)
+            monoBuffer.frameLength = buffer.frameLength
+            if let dst = monoBuffer.floatChannelData?[0] {
+                dst.initialize(from: ch0, count: Int(buffer.frameLength))
+            }
+            if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
+                recognitionRequest?.append(monoBuffer)
             }
         } else {
             if audioConverter == nil || audioConverter?.inputFormat != inputFormat {
                 audioConverter = AVAudioConverter(from: inputFormat, to: targetFormat)
+                if let conv = audioConverter {
+                    conv.channelMap = [0]
+                }
             }
             let ratio = 16000.0 / inputFormat.sampleRate
             let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio)
@@ -305,7 +330,7 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                         recognitionRequest?.append(outBuffer)
                     }
                 }
-            } else {
+            } else if inputFormat.channelCount == 1 {
                 if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
                     recognitionRequest?.append(buffer)
                 }
