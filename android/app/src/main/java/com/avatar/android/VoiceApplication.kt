@@ -16,6 +16,16 @@ import com.avatar.android.core.dispatcher.FastDispatcher
 import com.avatar.android.core.memory.MemoryVault
 import com.avatar.android.core.state.SessionStateMachine
 import java.io.File
+import com.ai.audioagent.nativebridge.AgentState
+import com.ai.audioagent.nativebridge.AudioAgentListener
+import com.avatar.android.core.state.SessionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 class VoiceApplication : Application() {
@@ -40,6 +50,10 @@ class VoiceApplication : Application() {
         private set
     lateinit var stateMachine: SessionStateMachine
         private set
+
+    private val appScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val _activeSessionState = MutableStateFlow(SessionState.STOPPED)
+    val activeSessionState: StateFlow<SessionState> = _activeSessionState.asStateFlow()
 
     val deviceId: String by lazy {
         val prefs = getSharedPreferences("avatar_prefs", MODE_PRIVATE)
@@ -106,6 +120,34 @@ class VoiceApplication : Application() {
             }
         }
 
+        appScope.launch {
+            stateMachine.state.collect { state ->
+                if (appSettings.engineMode != AppSettings.ENGINE_NATIVE_C_EDGE) {
+                    _activeSessionState.value = state
+                }
+            }
+        }
+
+        audioAgentManager.addListener(object : AudioAgentListener {
+            override fun onStateChanged(newState: AgentState, oldState: AgentState) {
+                if (appSettings.engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                    _activeSessionState.value = when (newState) {
+                        AgentState.IDLE -> if (audioAgentManager.isRunning) SessionState.LISTENING else SessionState.STOPPED
+                        AgentState.LISTENING -> SessionState.LISTENING
+                        AgentState.THINKING -> SessionState.LOCAL_PROCESSING
+                        AgentState.SPEAKING -> SessionState.SPEAKING
+                    }
+                }
+            }
+            override fun onAsrPartial(partialText: String) {}
+            override fun onAsrFinal(finalText: String) {}
+            override fun onTtsSentenceStart(sentence: String) {}
+            override fun onToolCall(toolJson: String) {}
+            override fun onBargeIn(spokenTextRetained: String) {}
+            override fun onWatchdogFallback(reason: String) {}
+        })
+        syncActiveEngineState()
+
         audioFocusHelper = AudioFocusHelper(this, object : AudioFocusListener {
             override fun onAudioFocusLost(isTransient: Boolean) {
                 stateMachine.pauseSession(reason = if (isTransient) "audio_focus_loss_transient" else "audio_focus_loss")
@@ -125,5 +167,18 @@ class VoiceApplication : Application() {
                 // Route changed
             }
         })
+    }
+
+    fun syncActiveEngineState() {
+        if (appSettings.engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            val audioAgent = com.ai.audioagent.manager.AudioAgentManager.getInstance(this)
+            _activeSessionState.value = if (audioAgent.isRunning) {
+                SessionState.LISTENING
+            } else {
+                SessionState.STOPPED
+            }
+        } else {
+            _activeSessionState.value = stateMachine.state.value
+        }
     }
 }

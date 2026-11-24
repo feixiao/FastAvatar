@@ -50,7 +50,17 @@ class VoiceAgentViewModel(
     val audioAgentManager: AudioAgentManager? = null
 ) : ViewModel() {
 
-    val sessionState: StateFlow<SessionState> = stateMachine.state
+    private val _engineMode = MutableStateFlow(appSettings?.engineMode ?: AppSettings.ENGINE_HYBRID_CLOUD)
+    val engineMode: StateFlow<String> = _engineMode.asStateFlow()
+
+    private val _nativeSessionState = MutableStateFlow(SessionState.STOPPED)
+    private val _sessionState = MutableStateFlow(
+        if ((appSettings?.engineMode ?: AppSettings.ENGINE_HYBRID_CLOUD) == AppSettings.ENGINE_NATIVE_C_EDGE)
+            _nativeSessionState.value
+        else
+            stateMachine.state.value
+    )
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
 
     private val _messages = MutableStateFlow<List<MessageItem>>(emptyList())
     val messages: StateFlow<List<MessageItem>> = _messages.asStateFlow()
@@ -74,11 +84,11 @@ class VoiceAgentViewModel(
     val isAudioMuted: Boolean
         get() = cloudClient.isAudioMuted
 
-    val isPlaying: StateFlow<Boolean> = playbackController.isPlaying
+    private val _isPlaying = MutableStateFlow(playbackController.isPlaying.value)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
-    val isVoiceListening: StateFlow<Boolean> =
-        speechRecognitionHelper?.isListening ?: MutableStateFlow(false).asStateFlow()
-
+    private val _isVoiceListening = MutableStateFlow(speechRecognitionHelper?.isListening?.value ?: false)
+    val isVoiceListening: StateFlow<Boolean> = _isVoiceListening.asStateFlow()
     val partialSpeechText: StateFlow<String> =
         speechRecognitionHelper?.partialTranscript ?: MutableStateFlow("").asStateFlow()
 
@@ -86,8 +96,6 @@ class VoiceAgentViewModel(
         speechRecognitionHelper?.speechVolume ?: MutableStateFlow(0f).asStateFlow()
 
 
-    private val _engineMode = MutableStateFlow(appSettings?.engineMode ?: AppSettings.ENGINE_HYBRID_CLOUD)
-    val engineMode: StateFlow<String> = _engineMode.asStateFlow()
 
     private val _nativeLlmMode = MutableStateFlow(appSettings?.nativeLlmMode ?: AppSettings.NATIVE_LLM_MNN_LOCAL)
     val nativeLlmMode: StateFlow<Int> = _nativeLlmMode.asStateFlow()
@@ -118,7 +126,18 @@ class VoiceAgentViewModel(
 
     private val nativeAgentListener = object : AudioAgentListener {
         override fun onStateChanged(newState: AgentState, oldState: AgentState) {
-            // State transition observed
+            val mapped = when (newState) {
+                AgentState.IDLE -> if (audioAgentManager?.isRunning == true) SessionState.LISTENING else SessionState.STOPPED
+                AgentState.LISTENING -> SessionState.LISTENING
+                AgentState.THINKING -> SessionState.LOCAL_PROCESSING
+                AgentState.SPEAKING -> SessionState.SPEAKING
+            }
+            _nativeSessionState.value = mapped
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                _sessionState.value = mapped
+                _isPlaying.value = (mapped == SessionState.SPEAKING)
+                _isVoiceListening.value = (mapped == SessionState.LISTENING && audioAgentManager?.isRunning == true)
+            }
         }
         override fun onAsrPartial(partialText: String) {
             if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
@@ -155,6 +174,9 @@ class VoiceAgentViewModel(
             _messages.value = _messages.value + sysMsg
         }
         override fun onBargeIn(spokenTextRetained: String) {
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                _isPlaying.value = false
+            }
             val msg = MessageItem(
                 id = "native_barge_${System.currentTimeMillis()}",
                 sender = MessageSender.SYSTEM,
@@ -186,6 +208,32 @@ class VoiceAgentViewModel(
     }
     init {
         refreshMemories()
+
+        viewModelScope.launch {
+            stateMachine.state.collect { state ->
+                if (_engineMode.value != AppSettings.ENGINE_NATIVE_C_EDGE) {
+                    _sessionState.value = state
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            playbackController.isPlaying.collect { playing ->
+                if (_engineMode.value != AppSettings.ENGINE_NATIVE_C_EDGE) {
+                    _isPlaying.value = playing
+                }
+            }
+        }
+
+        speechRecognitionHelper?.let { helper ->
+            viewModelScope.launch {
+                helper.isListening.collect { listening ->
+                    if (_engineMode.value != AppSettings.ENGINE_NATIVE_C_EDGE) {
+                        _isVoiceListening.value = listening
+                    }
+                }
+            }
+        }
 
         viewModelScope.launch {
             stateMachine.turnResults.collect { turn ->
@@ -233,18 +281,32 @@ class VoiceAgentViewModel(
 
     fun startSession(hasMicPermission: Boolean) {
         if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
-            audioAgentManager?.initializeAndStart()
+            val started = audioAgentManager?.initializeAndStart() ?: false
+            if (started) {
+                _nativeSessionState.value = SessionState.LISTENING
+                _sessionState.value = SessionState.LISTENING
+                _isVoiceListening.value = true
+            }
         } else {
             stateMachine.startSession(hasMicPermission)
+            _sessionState.value = stateMachine.state.value
+            _isVoiceListening.value = speechRecognitionHelper?.isListening?.value ?: false
         }
     }
 
     fun stopSession() {
         if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
             audioAgentManager?.stop()
+            _nativeSessionState.value = SessionState.STOPPED
+            _sessionState.value = SessionState.STOPPED
+            _isPlaying.value = false
+            _isVoiceListening.value = false
         } else {
             stopVoiceInput()
             stateMachine.stopSession()
+            _sessionState.value = SessionState.STOPPED
+            _isPlaying.value = false
+            _isVoiceListening.value = false
         }
     }
 
@@ -280,6 +342,20 @@ class VoiceAgentViewModel(
             return
         }
 
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            if (audioAgentManager != null) {
+                if (!audioAgentManager.isRunning) {
+                    startSession(true)
+                } else {
+                    audioAgentManager.resumeAudioIO()
+                    _nativeSessionState.value = SessionState.LISTENING
+                    _sessionState.value = SessionState.LISTENING
+                    _isVoiceListening.value = true
+                }
+            }
+            return
+        }
+
         if (stateMachine.state.value == SessionState.STOPPED) {
             stateMachine.startSession(true)
         }
@@ -293,10 +369,22 @@ class VoiceAgentViewModel(
     }
 
     fun stopVoiceInput() {
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            audioAgentManager?.pauseAudioIO()
+            _isVoiceListening.value = false
+            return
+        }
         speechRecognitionHelper?.stopListening()
     }
 
     fun petAvatar() {
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            if (_nativeSessionState.value == SessionState.STOPPED) {
+                startSession(hasMicPermission = true)
+            }
+            submitUtterance("摸摸头")
+            return
+        }
         if (stateMachine.state.value == SessionState.STOPPED) {
             stateMachine.startSession(hasMicPermission = true)
         }
@@ -306,6 +394,10 @@ class VoiceAgentViewModel(
     fun bargeIn() {
         if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && audioAgentManager != null) {
             audioAgentManager.triggerBargeIn()
+            _isPlaying.value = false
+            _nativeSessionState.value = SessionState.LISTENING
+            _sessionState.value = SessionState.LISTENING
+            _isVoiceListening.value = true
             val interruptMsg = MessageItem(
                 id = "interrupt_${System.currentTimeMillis()}",
                 sender = MessageSender.SYSTEM,
@@ -317,6 +409,7 @@ class VoiceAgentViewModel(
         }
 
         val latencyMs = stateMachine.interrupt(reason = "user_barge_in")
+        _isPlaying.value = false
         val interruptMsg = MessageItem(
             id = "interrupt_${System.currentTimeMillis()}",
             sender = MessageSender.SYSTEM,
@@ -456,9 +549,26 @@ class VoiceAgentViewModel(
                 if (!audioAgentManager.isRunning) {
                     audioAgentManager.initializeAndStart()
                 }
+                _nativeSessionState.value = SessionState.LISTENING
+                _sessionState.value = SessionState.LISTENING
+                _isVoiceListening.value = true
+                _isPlaying.value = false
             } else if (oldEngine == AppSettings.ENGINE_NATIVE_C_EDGE) {
                 audioAgentManager.stop()
                 stateMachine.startSession(true)
+                _sessionState.value = stateMachine.state.value
+                _isPlaying.value = playbackController.isPlaying.value
+                _isVoiceListening.value = speechRecognitionHelper?.isListening?.value ?: false
+            }
+        } else {
+            if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                _sessionState.value = _nativeSessionState.value
+                _isPlaying.value = false
+                _isVoiceListening.value = false
+            } else {
+                _sessionState.value = stateMachine.state.value
+                _isPlaying.value = playbackController.isPlaying.value
+                _isVoiceListening.value = speechRecognitionHelper?.isListening?.value ?: false
             }
         }
     }

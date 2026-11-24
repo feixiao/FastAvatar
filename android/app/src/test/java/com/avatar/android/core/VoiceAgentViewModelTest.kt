@@ -153,4 +153,19 @@ class VoiceAgentViewModelTest {
         viewModel.clearWakeWordEvent()
         assertEquals(null, viewModel.wakeWordEvent.value)
     }
+
+    @Test
+    fun testDualEngineSessionStateTransitions() {
+        assertEquals(com.avatar.android.core.state.SessionState.STOPPED, viewModel.sessionState.value)
+        assertEquals(false, viewModel.isPlaying.value)
+        assertEquals(false, viewModel.isVoiceListening.value)
+
+        viewModel.startSession(hasMicPermission = true)
+        assertEquals(com.avatar.android.core.state.SessionState.LISTENING, viewModel.sessionState.value)
+
+        viewModel.stopSession()
+        assertEquals(com.avatar.android.core.state.SessionState.STOPPED, viewModel.sessionState.value)
+        assertEquals(false, viewModel.isPlaying.value)
+        assertEquals(false, viewModel.isVoiceListening.value)
+    }
 }
