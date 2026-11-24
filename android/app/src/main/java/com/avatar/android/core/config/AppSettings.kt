@@ -40,6 +40,14 @@ class AppSettings(context: Context) {
         get() = prefs.getString(KEY_CUSTOM_LLM_KEY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CUSTOM_LLM_KEY, value.trim()).apply()
 
+    var engineMode: String
+        get() = prefs.getString(KEY_ENGINE_MODE, ENGINE_HYBRID_CLOUD) ?: ENGINE_HYBRID_CLOUD
+        set(value) = prefs.edit().putString(KEY_ENGINE_MODE, value).apply()
+
+    var nativeLlmMode: Int
+        get() = prefs.getInt(KEY_NATIVE_LLM_MODE, NATIVE_LLM_MNN_LOCAL)
+        set(value) = prefs.edit().putInt(KEY_NATIVE_LLM_MODE, value).apply()
+
     companion object {
         const val DEFAULT_SERVER_URL = "http://10.0.2.2:8088"
         private const val KEY_SERVER_URL = "server_url"
@@ -50,5 +58,11 @@ class AppSettings(context: Context) {
         private const val KEY_CUSTOM_LLM_URL = "custom_llm_url"
         private const val KEY_CUSTOM_LLM_MODEL = "custom_llm_model"
         private const val KEY_CUSTOM_LLM_KEY = "custom_llm_key"
+        const val KEY_ENGINE_MODE = "engine_mode"
+        const val ENGINE_HYBRID_CLOUD = "hybrid_cloud"
+        const val ENGINE_NATIVE_C_EDGE = "native_c_edge"
+        const val KEY_NATIVE_LLM_MODE = "native_llm_mode"
+        const val NATIVE_LLM_MNN_LOCAL = 0
+        const val NATIVE_LLM_HTTP_CLOUD = 1
     }
 }

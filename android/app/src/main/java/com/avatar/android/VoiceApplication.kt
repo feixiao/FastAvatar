@@ -7,6 +7,7 @@ import com.avatar.android.core.audio.AudioPlaybackController
 import com.avatar.android.core.audio.AudioPrivacyGuard
 import com.avatar.android.core.audio.AudioPrivacyListener
 import com.avatar.android.core.audio.AndroidSpeechSynthesizer
+import com.avatar.android.core.audio.TinyVocaSpeechSynthesizer
 import com.avatar.android.core.audio.SpeechSynthesizer
 import com.avatar.android.core.cloud.CloudClient
 import com.avatar.android.core.config.AppSettings
@@ -63,7 +64,8 @@ class VoiceApplication : Application() {
         val diagFile = File(filesDir, "diagnostics.log")
         diagnosticLogger = DiagnosticLogger(diagFile)
 
-        speechSynthesizer = AndroidSpeechSynthesizer(this)
+        val fallbackSynthesizer = AndroidSpeechSynthesizer(this)
+        speechSynthesizer = TinyVocaSpeechSynthesizer(this, fallback = fallbackSynthesizer)
         speechSynthesizer.setSpeechRate(appSettings.speechRate)
 
         playbackController = AudioPlaybackController(
@@ -90,6 +92,18 @@ class VoiceApplication : Application() {
             customLlmUrl = appSettings.customLlmUrl
             customLlmKey = appSettings.customLlmKey
             customLlmModel = appSettings.customLlmModel
+        }
+
+        val audioAgentManager = com.ai.audioagent.manager.AudioAgentManager.getInstance(this)
+        if (appSettings.engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            audioAgentManager.setLlmEngineMode(appSettings.nativeLlmMode)
+            if (appSettings.customLlmUrl.isNotBlank()) {
+                audioAgentManager.setCloudLlmConfig(
+                    appSettings.customLlmUrl,
+                    appSettings.customLlmKey,
+                    appSettings.customLlmModel
+                )
+            }
         }
 
         audioFocusHelper = AudioFocusHelper(this, object : AudioFocusListener {

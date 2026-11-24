@@ -38,15 +38,24 @@ set(AUDIO_AGENT_SOURCES
     ${AE_DIR}/src/AudioAgentPipeline.cpp
     ${AE_DIR}/src/MnnLlmEngine.cpp
     ${AE_DIR}/src/SherpaOnnxPerceptionEngine.cpp
+    ${AE_DIR}/src/SherpaOnnxTtsEngine.cpp
+    ${AE_DIR}/src/TextFrontend.cpp
+    ${AE_DIR}/src/TinyVocaTtsEngine.cpp
+    ${AE_DIR}/src/EmotionPerceptor.cpp
     ${AE_DIR}/src/CompanionPersona.cpp
     ${AE_DIR}/src/MemoryStore.cpp
     ${AE_DIR}/src/ExplicitMemoryHandler.cpp
     ${AE_DIR}/src/CloudBridge.cpp
     ${AE_DIR}/src/MemoryExtractor.cpp
+    ${AE_DIR}/src/EvolutionWorker.cpp
     ${AE_DIR}/src/ConversationRouter.cpp
+    ${AE_DIR}/src/SkillRegistry.cpp
+    ${AE_DIR}/src/CharacterRegistry.cpp
     ${AE_DIR}/src/Harness.cpp
     ${AE_DIR}/src/ae_c_api.cpp
+    ${AE_DIR}/src/HttpLlmEngine.cpp
     ${AE_DIR}/src/platform/PosixFileSystem.cpp
+    ${AE_DIR}/src/platform/PosixHttpClient.cpp
     src/NativeJniBridge.cpp
 )
 

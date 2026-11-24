@@ -97,6 +97,16 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetLlmEngineMode(
     jint mode
 );
 
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetCloudLlmConfig(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring base_url,
+    jstring api_key,
+    jstring model
+);
+
 JNIEXPORT jstring JNICALL
 Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeGetLlmStats(
     JNIEnv* env,
@@ -144,6 +154,51 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsSpeed(
     jobject thiz,
     jlong handle,
     jfloat speed
+);
+
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTinyVocaModel(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring model_dir
+);
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTinyVocaVoice(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jstring voice_name
+);
+
+// Standalone TinyVoca API for com.avatar.android.core.audio.TinyVocaNative
+JNIEXPORT jboolean JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeInit(
+    JNIEnv* env,
+    jclass clazz,
+    jstring model_dir
+);
+
+JNIEXPORT jboolean JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeIsReady(
+    JNIEnv* env,
+    jclass clazz
+);
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeSynthesize(
+    JNIEnv* env,
+    jclass clazz,
+    jstring text,
+    jstring voice_name,
+    jfloat speed
+);
+
+JNIEXPORT void JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeRelease(
+    JNIEnv* env,
+    jclass clazz
 );
 
 #ifdef __cplusplus

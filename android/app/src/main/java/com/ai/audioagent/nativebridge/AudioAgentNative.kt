@@ -156,6 +156,15 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
     }
 
     /**
+     * Configures Cloud / Local OpenAI-compatible HTTP SSE LLM endpoint
+     */
+    fun setCloudLlmConfig(baseUrl: String, apiKey: String = "", model: String = "") {
+        if (nativeHandle != 0L) {
+            nativeSetCloudLlmConfig(nativeHandle, baseUrl, apiKey, model)
+        }
+    }
+
+    /**
      * Fetch real-time on-device LLM telemetry JSON
      */
     fun getLlmStats(): String {
@@ -163,6 +172,49 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
         return nativeGetLlmStats(nativeHandle)
     }
 
+    /**
+     * Loads self-developed TinyVoca-zh 24kHz model assets (model.onnx, config.json, pinyin_dict.json)
+     */
+    fun loadTinyVocaModel(modelDir: String): Boolean {
+        if (nativeHandle != 0L) {
+            return nativeLoadTinyVocaModel(nativeHandle, modelDir)
+        }
+        return false
+    }
+
+    /**
+     * Sets TinyVoca-zh active voice profile (F1, M1, F2, F3, GIRLFRIEND, COMPANION, etc.)
+     */
+    fun setTinyVocaVoice(voiceName: String) {
+        if (nativeHandle != 0L) {
+            nativeSetTinyVocaVoice(nativeHandle, voiceName)
+        }
+    }
+
+    fun loadTtsModel(
+        modelDir: String,
+        vitsModel: String = "",
+        tokens: String = "",
+        lexicon: String = "",
+        dataDir: String = ""
+    ): Boolean {
+        if (nativeHandle != 0L) {
+            return nativeLoadTtsModel(nativeHandle, modelDir, vitsModel, tokens, lexicon, dataDir)
+        }
+        return false
+    }
+
+    fun setTtsVoice(sid: Int) {
+        if (nativeHandle != 0L) {
+            nativeSetTtsVoice(nativeHandle, sid)
+        }
+    }
+
+    fun setTtsSpeed(speed: Float) {
+        if (nativeHandle != 0L) {
+            nativeSetTtsSpeed(nativeHandle, speed)
+        }
+    }
     /**
      * Cleans up and destroys native pipeline instance
      */
@@ -233,8 +285,21 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
     private external fun nativeSetModelPath(handle: Long, modelPath: String)
     private external fun nativeSetLlmModelPath(handle: Long, modelPath: String)
     private external fun nativeSetLlmEngineMode(handle: Long, mode: Int)
+    private external fun nativeSetCloudLlmConfig(handle: Long, baseUrl: String, apiKey: String, model: String)
     private external fun nativeGetLlmStats(handle: Long): String
     private external fun nativeDestroy(handle: Long)
+    private external fun nativeLoadTinyVocaModel(handle: Long, modelDir: String): Boolean
+    private external fun nativeSetTinyVocaVoice(handle: Long, voiceName: String)
+    private external fun nativeLoadTtsModel(
+        handle: Long,
+        modelDir: String,
+        vitsModel: String,
+        tokens: String,
+        lexicon: String,
+        dataDir: String
+    ): Boolean
+    private external fun nativeSetTtsVoice(handle: Long, sid: Int)
+    private external fun nativeSetTtsSpeed(handle: Long, speed: Float)
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT: String =

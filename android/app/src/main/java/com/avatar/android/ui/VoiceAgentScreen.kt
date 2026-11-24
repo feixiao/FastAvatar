@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.avatar.android.core.dispatcher.RouteTarget
+import com.avatar.android.core.config.AppSettings
 import com.avatar.android.core.state.SessionState
 import com.avatar.android.ui.components.AvatarPetOrb
 import com.avatar.android.ui.components.MemorySheet
@@ -103,6 +104,8 @@ fun VoiceAgentScreen(
     val partialSpeechText by viewModel.partialSpeechText.collectAsState()
     val speechVolume by viewModel.speechVolume.collectAsState()
 
+    val engineMode by viewModel.engineMode.collectAsState()
+    val nativePartialTranscript by viewModel.nativePartialTranscript.collectAsState()
     var showMemorySheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showConsentDialog by remember { mutableStateOf(false) }
@@ -136,9 +139,9 @@ fun VoiceAgentScreen(
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = "Pixel 10 • Android 16",
+                                    text = if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) "⚡ 纯端侧 C++" else "☁️ 端云协同",
                                     fontSize = 11.sp,
-                                    color = AccentGreen,
+                                    color = if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) AccentCyan else AccentGreen,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -218,7 +221,11 @@ fun VoiceAgentScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (partialSpeechText.isNotBlank()) "听到: $partialSpeechText" else "正在聆听您的声音，请说话...",
+                            text = if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                                if (nativePartialTranscript.isNotBlank()) "C++ ASR: $nativePartialTranscript" else "纯端侧全双工监听中..."
+                            } else {
+                                if (partialSpeechText.isNotBlank()) "听到: $partialSpeechText" else "正在聆听您的声音，请说话..."
+                            },
                             fontSize = 12.sp,
                             color = Color.White,
                             fontWeight = FontWeight.Medium
@@ -469,7 +476,8 @@ fun VoiceAgentScreen(
     if (showSettingsSheet && viewModel.appSettings != null) {
         SettingsSheet(
             appSettings = viewModel.appSettings,
-            onSaveSettings = { url, consent, autoTts, rate, persona, llmUrl, llmKey, llmModel ->
+            viewModel = viewModel,
+            onSaveSettings = { url, consent, autoTts, rate, persona, llmUrl, llmKey, llmModel, engMode, natMode ->
                 viewModel.updateSettings(
                     serverUrl = url,
                     isCloudConsented = consent,
@@ -478,7 +486,9 @@ fun VoiceAgentScreen(
                     activePersona = persona,
                     customLlmUrl = llmUrl,
                     customLlmKey = llmKey,
-                    customLlmModel = llmModel
+                    customLlmModel = llmModel,
+                    engineMode = engMode,
+                    nativeLlmMode = natMode
                 )
             },
             onDismiss = { showSettingsSheet = false }

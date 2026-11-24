@@ -14,10 +14,10 @@ interface AudioPrivacyListener {
 }
 
 class AudioPrivacyGuard(
-    private val context: Context,
+    private val context: Context? = null,
     private val audioPlaybackController: AudioPlaybackController
 ) {
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var isRegistered = false
     private val listeners = mutableListOf<AudioPrivacyListener>()
 
@@ -40,21 +40,23 @@ class AudioPrivacyGuard(
     }
 
     fun register() {
+        val ctx = context ?: return
         if (!isRegistered) {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                ctx.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
-                context.registerReceiver(noisyReceiver, filter)
+                ctx.registerReceiver(noisyReceiver, filter)
             }
             isRegistered = true
         }
     }
 
     fun unregister() {
+        val ctx = context ?: return
         if (isRegistered) {
             try {
-                context.unregisterReceiver(noisyReceiver)
+                ctx.unregisterReceiver(noisyReceiver)
             } catch (e: Exception) {
                 // Ignore if not registered
             }

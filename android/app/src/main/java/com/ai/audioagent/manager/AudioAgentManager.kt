@@ -102,6 +102,15 @@ class AudioAgentManager private constructor(private val appContext: Context) : A
             Log.i(TAG, "Configured on-device MNN-LLM models: ${llmDir.absolutePath}")
         }
 
+        // Auto-configure self-developed TinyVoca-zh 24kHz TTS model from assets
+        val tinyVocaPath = com.avatar.android.core.audio.TinyVocaAssetHelper.ensureAssetsExtracted(appContext)
+        if (tinyVocaPath != null) {
+            val loaded = nativeEngine.loadTinyVocaModel(tinyVocaPath)
+            if (loaded) {
+                Log.i(TAG, "Configured on-device TinyVoca-zh 24kHz TTS model: $tinyVocaPath")
+            }
+        }
+
         val started = nativeEngine.start()
         if (started) {
             isRunning = true
@@ -148,6 +157,10 @@ class AudioAgentManager private constructor(private val appContext: Context) : A
 
     fun setLlmEngineMode(mode: Int) {
         nativeEngine.setLlmEngineMode(mode)
+    }
+
+    fun setCloudLlmConfig(baseUrl: String, apiKey: String = "", model: String = "") {
+        nativeEngine.setCloudLlmConfig(baseUrl, apiKey, model)
     }
 
     fun getLlmStats(): String {

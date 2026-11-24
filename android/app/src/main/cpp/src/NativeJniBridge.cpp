@@ -2,9 +2,11 @@
 #include "AudioAgentPipeline.hpp"
 #include "CpuAffinity.hpp"
 #include "MnnLlmEngine.hpp"
+#include "HttpLlmEngine.hpp"
 #include "MockCloudLlmEngine.hpp"
 #include "SherpaOnnxPerceptionEngine.hpp"
 #include "SherpaOnnxTtsEngine.hpp"
+#include "TinyVocaTtsEngine.hpp"
 #include "IntentArbiter.hpp"
 #include <android/log.h>
 
@@ -23,8 +25,10 @@ struct JniBridgeContext {
     jobject listener_global_ref{nullptr};
     std::shared_ptr<AudioAgentPipeline> pipeline;
     std::shared_ptr<MnnLlmEngine> mnn_llm;
-    std::shared_ptr<MockCloudLlmEngine> cloud_llm;
-    std::shared_ptr<SherpaOnnxTtsEngine> tts;
+    std::shared_ptr<HttpLlmEngine> cloud_llm;
+    std::shared_ptr<TinyVocaTtsEngine> tiny_voca_tts;
+    std::shared_ptr<SherpaOnnxTtsEngine> sherpa_tts;
+    std::shared_ptr<ISpeechSynthesisEngine> tts;
     jmethodID mid_on_llm_stats{nullptr};
 
     jmethodID mid_on_state_changed{nullptr};
@@ -107,8 +111,13 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeCreate(
 
     auto perception = std::make_shared<SherpaOnnxPerceptionEngine>();
     ctx->mnn_llm = std::make_shared<MnnLlmEngine>();
-    ctx->cloud_llm = std::make_shared<MockCloudLlmEngine>();
-    ctx->tts = std::make_shared<SherpaOnnxTtsEngine>();
+    HttpLlmConfig http_config;
+    http_config.base_url = "http://127.0.0.1:11434/v1";
+    http_config.timeout_ms = 15000;
+    http_config.fallback_to_rules = true;
+    ctx->cloud_llm = std::make_shared<HttpLlmEngine>(nullptr, http_config);
+    ctx->tiny_voca_tts = std::make_shared<TinyVocaTtsEngine>();
+    ctx->tts = ctx->tiny_voca_tts; // 默认采用自研 24kHz TinyVoca-zh 纯端侧引擎
     auto tts = ctx->tts;
     // 预热 MNN-LLM 系统前缀缓存
     ctx->mnn_llm->WarmupPrefix(sys_prompt);
@@ -400,11 +409,52 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetLlmEngineMode(
 
     if (mode == 1 && ctx->cloud_llm) {
         ctx->pipeline->SetLlmEngine(ctx->cloud_llm);
-        LOGI("Switched active LLM Engine to: Cloud-API Mock (A-Side)");
+        LOGI("Switched active LLM Engine to: Cloud-API HttpLlmEngine (A-Side)");
     } else if (ctx->mnn_llm) {
         ctx->pipeline->SetLlmEngine(ctx->mnn_llm);
         LOGI("Switched active LLM Engine to: MNN-LLM On-Device (B-Side)");
     }
+}
+
+/**
+ * @brief JNI 导出：动态配置云端/私网外部大模型 HTTP SSE 端点与认证凭据
+ */
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetCloudLlmConfig(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring base_url,
+    jstring api_key,
+    jstring model
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (!ctx) return;
+
+    std::string url_str, key_str, model_str;
+    if (base_url) {
+        const char* c = env->GetStringUTFChars(base_url, nullptr);
+        if (c) { url_str = c; env->ReleaseStringUTFChars(base_url, c); }
+    }
+    if (api_key) {
+        const char* c = env->GetStringUTFChars(api_key, nullptr);
+        if (c) { key_str = c; env->ReleaseStringUTFChars(api_key, c); }
+    }
+    if (model) {
+        const char* c = env->GetStringUTFChars(model, nullptr);
+        if (c) { model_str = c; env->ReleaseStringUTFChars(model, c); }
+    }
+
+    HttpLlmConfig cfg;
+    cfg.base_url = url_str.empty() ? "http://127.0.0.1:11434/v1" : url_str;
+    cfg.api_key = key_str;
+    cfg.model = model_str;
+    cfg.timeout_ms = 15000;
+    cfg.fallback_to_rules = true;
+
+    auto persona_mgr = ctx->pipeline ? &ctx->pipeline->GetPersonaManager() : nullptr;
+    ctx->cloud_llm = std::make_shared<HttpLlmEngine>(nullptr, cfg, persona_mgr);
+    LOGI("Configured Cloud HttpLlmEngine: url=%s, model=%s", cfg.base_url.c_str(), cfg.model.c_str());
 }
 
 /**
@@ -512,28 +562,84 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTtsModel(
     jstring data_dir
 ) {
     auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
-    if (!ctx || !ctx->tts) return JNI_FALSE;
+    if (!ctx) return JNI_FALSE;
 
     std::string s_dir = model_dir ? env->GetStringUTFChars(model_dir, nullptr) : "";
     std::string s_vits = vits_model ? env->GetStringUTFChars(vits_model, nullptr) : "";
+
+    // 若未传入独立 vits 权重或 tiny_voca_tts 处于激活态，优先以 TinyVoca 格式加载
+    if (ctx->tiny_voca_tts && (s_vits.empty() || s_vits == "model.onnx")) {
+        bool ok = ctx->tiny_voca_tts->LoadModel(s_dir);
+        if (ok) return JNI_TRUE;
+    }
+
+    if (!ctx->sherpa_tts) {
+        ctx->sherpa_tts = std::make_shared<SherpaOnnxTtsEngine>();
+    }
     std::string s_tok = tokens ? env->GetStringUTFChars(tokens, nullptr) : "";
     std::string s_lex = lexicon ? env->GetStringUTFChars(lexicon, nullptr) : "";
     std::string s_data = data_dir ? env->GetStringUTFChars(data_dir, nullptr) : "";
 
-    bool success = ctx->tts->LoadModel(s_dir, s_vits, s_tok, s_lex, s_data);
+    bool success = ctx->sherpa_tts->LoadModel(s_dir, s_vits, s_tok, s_lex, s_data);
+    if (success) {
+        ctx->tts = ctx->sherpa_tts;
+    }
     return success ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTinyVocaModel(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring model_dir
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    if (!ctx->tiny_voca_tts) {
+        ctx->tiny_voca_tts = std::make_shared<TinyVocaTtsEngine>();
+    }
+    std::string s_dir = model_dir ? env->GetStringUTFChars(model_dir, nullptr) : "";
+    bool ok = ctx->tiny_voca_tts->LoadModel(s_dir);
+    if (ok) {
+        ctx->tts = ctx->tiny_voca_tts;
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTinyVocaVoice(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jstring voice_name
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (ctx && ctx->tiny_voca_tts && voice_name) {
+        const char* v = env->GetStringUTFChars(voice_name, nullptr);
+        if (v) {
+            ctx->tiny_voca_tts->SetVoice(v);
+            env->ReleaseStringUTFChars(voice_name, v);
+        }
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsVoice(
-    JNIEnv* /*env*/,
+    JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
     jint sid
 ) {
     auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
-    if (ctx && ctx->tts) {
-        ctx->tts->SetSpeakerId(sid);
+    if (!ctx) return;
+    if (ctx->tiny_voca_tts) {
+        const char* voices[] = {"F1", "M1", "F2", "F3"};
+        int idx = (sid >= 0 && sid < 4) ? sid : 0;
+        ctx->tiny_voca_tts->SetVoice(voices[idx]);
+    }
+    if (ctx->sherpa_tts) {
+        ctx->sherpa_tts->SetSpeakerId(sid);
     }
 }
 
@@ -545,8 +651,102 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetTtsSpeed(
     jfloat speed
 ) {
     auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
-    if (ctx && ctx->tts) {
-        ctx->tts->SetSpeed(speed);
+    if (!ctx) return;
+    if (ctx->tiny_voca_tts) {
+        ctx->tiny_voca_tts->SetSpeed(speed);
+    }
+    if (ctx->sherpa_tts) {
+        ctx->sherpa_tts->SetSpeed(speed);
+    }
+}
+
+// -------------------------------------------------------------
+// Standalone TinyVoca API for com.avatar.android.core.audio.TinyVocaNative
+// -------------------------------------------------------------
+static std::mutex g_standalone_tts_mtx;
+static std::shared_ptr<TinyVocaTtsEngine> g_standalone_tts;
+
+JNIEXPORT jboolean JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeInit(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jstring model_dir
+) {
+    std::lock_guard<std::mutex> lock(g_standalone_tts_mtx);
+    if (!g_standalone_tts) {
+        g_standalone_tts = std::make_shared<TinyVocaTtsEngine>();
+    }
+    std::string s_dir;
+    if (model_dir) {
+        const char* c_dir = env->GetStringUTFChars(model_dir, nullptr);
+        if (c_dir) {
+            s_dir = c_dir;
+            env->ReleaseStringUTFChars(model_dir, c_dir);
+        }
+    }
+    return g_standalone_tts->LoadModel(s_dir) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeIsReady(
+    JNIEnv* /*env*/,
+    jclass /*clazz*/
+) {
+    std::lock_guard<std::mutex> lock(g_standalone_tts_mtx);
+    return (g_standalone_tts && g_standalone_tts->IsModelLoaded()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeSynthesize(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jstring text,
+    jstring voice_name,
+    jfloat speed
+) {
+    std::lock_guard<std::mutex> lock(g_standalone_tts_mtx);
+    if (!g_standalone_tts || !g_standalone_tts->IsModelLoaded() || !text) {
+        return nullptr;
+    }
+
+    const char* c_text = env->GetStringUTFChars(text, nullptr);
+    if (!c_text) return nullptr;
+    std::string s_text = c_text;
+    env->ReleaseStringUTFChars(text, c_text);
+
+    if (voice_name) {
+        const char* c_v = env->GetStringUTFChars(voice_name, nullptr);
+        if (c_v) {
+            g_standalone_tts->SetVoice(c_v);
+            env->ReleaseStringUTFChars(voice_name, c_v);
+        }
+    }
+    if (speed > 0.1f) {
+        g_standalone_tts->SetSpeed(speed);
+    }
+
+    std::vector<float> pcm_samples;
+    bool ok = g_standalone_tts->Synthesize(s_text, pcm_samples);
+    if (!ok || pcm_samples.empty()) {
+        return nullptr;
+    }
+
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(pcm_samples.size()));
+    if (result) {
+        env->SetFloatArrayRegion(result, 0, static_cast<jsize>(pcm_samples.size()), pcm_samples.data());
+    }
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_com_avatar_android_core_audio_TinyVocaNative_nativeRelease(
+    JNIEnv* /*env*/,
+    jclass /*clazz*/
+) {
+    std::lock_guard<std::mutex> lock(g_standalone_tts_mtx);
+    if (g_standalone_tts) {
+        g_standalone_tts->UnloadModel();
+        g_standalone_tts.reset();
     }
 }
 

@@ -279,6 +279,7 @@ class SessionStateMachine(
                             val fullResponse = StringBuilder()
                             var isPlaybackStarted = false
 
+                            (playbackController.synthesizer as? com.avatar.android.core.audio.TinyVocaSpeechSynthesizer)?.updatePersonaVoice(activePersona)
                             playbackController.startStreamingPlayback(turnId) {
                                 if (activeTurnId == turnId && _state.value == SessionState.SPEAKING) {
                                     _state.value = SessionState.LISTENING
@@ -410,6 +411,7 @@ class SessionStateMachine(
         _state.value = SessionState.SPEAKING
         activeRouteTarget = target
 
+        (playbackController.synthesizer as? com.avatar.android.core.audio.TinyVocaSpeechSynthesizer)?.updatePersonaVoice(activePersona)
         playbackController.startPlayback(turnId, response) {
             // Natural TTS finish callback
             if (activeTurnId == turnId && _state.value == SessionState.SPEAKING) {

@@ -185,6 +185,20 @@ object ModelManager {
         return success
     }
 
+    fun getTinyVocaDir(context: Context): File {
+        return File(context.filesDir, "tiny-voca-zh")
+    }
+
+    fun isTinyVocaReady(context: Context): Boolean {
+        val dir = getTinyVocaDir(context)
+        val model = File(dir, "model.onnx")
+        val config = File(dir, "config.json")
+        val dict = File(dir, "pinyin_dict.json")
+        return model.exists() && model.length() > 1024L &&
+               config.exists() && config.length() > 50L &&
+               dict.exists() && dict.length() > 1024L
+    }
+
     suspend fun downloadLlmModels(
         context: Context,
         onProgress: (percent: Int, status: String) -> Unit,

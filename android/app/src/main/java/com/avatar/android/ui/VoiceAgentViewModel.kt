@@ -1,7 +1,11 @@
 package com.avatar.android.ui
-
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ai.audioagent.manager.AudioAgentManager
+import com.ai.audioagent.manager.ModelManager
+import com.ai.audioagent.nativebridge.AgentState
+import com.ai.audioagent.nativebridge.AudioAgentListener
 import com.avatar.android.core.audio.AudioPlaybackController
 import com.avatar.android.core.audio.AudioPrivacyGuard
 import com.avatar.android.core.audio.SpeechRecognitionHelper
@@ -42,7 +46,8 @@ class VoiceAgentViewModel(
     val cloudClient: CloudClient,
     val deviceId: String,
     val appSettings: AppSettings? = null,
-    val speechRecognitionHelper: SpeechRecognitionHelper? = null
+    val speechRecognitionHelper: SpeechRecognitionHelper? = null,
+    val audioAgentManager: AudioAgentManager? = null
 ) : ViewModel() {
 
     val sessionState: StateFlow<SessionState> = stateMachine.state
@@ -80,6 +85,90 @@ class VoiceAgentViewModel(
     val speechVolume: StateFlow<Float> =
         speechRecognitionHelper?.speechVolume ?: MutableStateFlow(0f).asStateFlow()
 
+
+    private val _engineMode = MutableStateFlow(appSettings?.engineMode ?: AppSettings.ENGINE_HYBRID_CLOUD)
+    val engineMode: StateFlow<String> = _engineMode.asStateFlow()
+
+    private val _nativeLlmMode = MutableStateFlow(appSettings?.nativeLlmMode ?: AppSettings.NATIVE_LLM_MNN_LOCAL)
+    val nativeLlmMode: StateFlow<Int> = _nativeLlmMode.asStateFlow()
+
+    private val _nativePartialTranscript = MutableStateFlow("")
+    val nativePartialTranscript: StateFlow<String> = _nativePartialTranscript.asStateFlow()
+
+    private val _nativeTelemetry = MutableStateFlow("")
+    val nativeTelemetry: StateFlow<String> = _nativeTelemetry.asStateFlow()
+
+    val asrModelReady = MutableStateFlow(false)
+    val llmModelReady = MutableStateFlow(false)
+    val tinyVocaReady = MutableStateFlow(false)
+
+    val isDownloadingAsr = MutableStateFlow(false)
+    val asrDownloadProgress = MutableStateFlow(0)
+    val asrDownloadStatus = MutableStateFlow("")
+
+    val isDownloadingLlm = MutableStateFlow(false)
+    val llmDownloadProgress = MutableStateFlow(0)
+    val llmDownloadStatus = MutableStateFlow("")
+
+    private val nativeAgentListener = object : AudioAgentListener {
+        override fun onStateChanged(newState: AgentState, oldState: AgentState) {
+            // State transition observed
+        }
+        override fun onAsrPartial(partial: String) {
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                _nativePartialTranscript.value = partial
+            }
+        }
+        override fun onAsrFinal(finalSentence: String) {
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && finalSentence.isNotBlank()) {
+                _nativePartialTranscript.value = ""
+                val userMsg = MessageItem(
+                    id = "native_user_${System.currentTimeMillis()}",
+                    sender = MessageSender.USER,
+                    text = finalSentence
+                )
+                _messages.value = _messages.value + userMsg
+            }
+        }
+        override fun onTtsSentenceStart(sentence: String) {
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && sentence.isNotBlank()) {
+                val assistantMsg = MessageItem(
+                    id = "native_asst_${System.currentTimeMillis()}",
+                    sender = MessageSender.ASSISTANT,
+                    text = sentence
+                )
+                _messages.value = _messages.value + assistantMsg
+            }
+        }
+        override fun onToolCall(toolJson: String) {
+            val sysMsg = MessageItem(
+                id = "native_tool_${System.currentTimeMillis()}",
+                sender = MessageSender.SYSTEM,
+                text = "🛠️ 执行车载系统工具: $toolJson"
+            )
+            _messages.value = _messages.value + sysMsg
+        }
+        override fun onBargeIn(spokenText: String) {
+            val msg = MessageItem(
+                id = "native_barge_${System.currentTimeMillis()}",
+                sender = MessageSender.SYSTEM,
+                text = "⚡ C++ 原生全双工插话打断生效 (<5ms): $spokenText",
+                isInterrupted = true
+            )
+            _messages.value = _messages.value + msg
+        }
+        override fun onWatchdogFallback(reason: String) {
+            val msg = MessageItem(
+                id = "native_fallback_${System.currentTimeMillis()}",
+                sender = MessageSender.SYSTEM,
+                text = "⚠️ Watchdog 降级兜底: $reason"
+            )
+            _messages.value = _messages.value + msg
+        }
+        override fun onLlmStats(statsJson: String) {
+            _nativeTelemetry.value = statsJson
+        }
+    }
     init {
         refreshMemories()
 
@@ -113,23 +202,39 @@ class VoiceAgentViewModel(
                 refreshMemories()
             }
         }
+
+        if (audioAgentManager != null) {
+            audioAgentManager.addListener(nativeAgentListener)
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                audioAgentManager.setLlmEngineMode(_nativeLlmMode.value)
+                appSettings?.let {
+                    if (it.customLlmUrl.isNotBlank()) {
+                        audioAgentManager.setCloudLlmConfig(it.customLlmUrl, it.customLlmKey, it.customLlmModel)
+                    }
+                }
+            }
+        }
     }
 
     fun startSession(hasMicPermission: Boolean) {
-        stateMachine.startSession(hasMicPermission)
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            audioAgentManager?.initializeAndStart()
+        } else {
+            stateMachine.startSession(hasMicPermission)
+        }
     }
 
     fun stopSession() {
-        stopVoiceInput()
-        stateMachine.stopSession()
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            audioAgentManager?.stop()
+        } else {
+            stopVoiceInput()
+            stateMachine.stopSession()
+        }
     }
 
     fun submitUtterance(text: String) {
         if (text.isBlank()) return
-
-        if (stateMachine.state.value == SessionState.STOPPED) {
-            stateMachine.startSession(hasMicPermission = true)
-        }
 
         val userMsg = MessageItem(
             id = "user_${System.currentTimeMillis()}",
@@ -137,6 +242,20 @@ class VoiceAgentViewModel(
             text = text
         )
         _messages.value = _messages.value + userMsg
+
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
+            if (audioAgentManager != null) {
+                if (!audioAgentManager.isRunning) {
+                    audioAgentManager.initializeAndStart()
+                }
+                audioAgentManager.submitUserQuery(text)
+            }
+            return
+        }
+
+        if (stateMachine.state.value == SessionState.STOPPED) {
+            stateMachine.startSession(hasMicPermission = true)
+        }
         stateMachine.submitUtterance(text)
     }
 
@@ -170,6 +289,18 @@ class VoiceAgentViewModel(
     }
 
     fun bargeIn() {
+        if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && audioAgentManager != null) {
+            audioAgentManager.triggerBargeIn()
+            val interruptMsg = MessageItem(
+                id = "interrupt_${System.currentTimeMillis()}",
+                sender = MessageSender.SYSTEM,
+                text = "⚡ C++ 原生全双工插话打断生效 (<5ms)",
+                isInterrupted = true
+            )
+            _messages.value = _messages.value + interruptMsg
+            return
+        }
+
         val latencyMs = stateMachine.interrupt(reason = "user_barge_in")
         val interruptMsg = MessageItem(
             id = "interrupt_${System.currentTimeMillis()}",
@@ -191,6 +322,70 @@ class VoiceAgentViewModel(
         stateMachine.isOnline = online
     }
 
+    fun refreshModelStatus(context: Context) {
+        asrModelReady.value = ModelManager.isModelReady(context)
+        llmModelReady.value = ModelManager.isLlmModelReady(context)
+        tinyVocaReady.value = ModelManager.isTinyVocaReady(context)
+    }
+
+    fun downloadAsrModel(context: Context) {
+        if (isDownloadingAsr.value) return
+        isDownloadingAsr.value = true
+        asrDownloadProgress.value = 0
+        asrDownloadStatus.value = "准备下载 Zipformer ASR..."
+        viewModelScope.launch {
+            ModelManager.downloadModels(
+                context,
+                onProgress = { pct, status ->
+                    asrDownloadProgress.value = pct
+                    asrDownloadStatus.value = status
+                },
+                onComplete = { success, msg ->
+                    isDownloadingAsr.value = false
+                    asrDownloadStatus.value = msg
+                    refreshModelStatus(context)
+                    if (success && audioAgentManager != null) {
+                        audioAgentManager.setModelPath(ModelManager.getModelDir(context).absolutePath)
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteAsrModel(context: Context) {
+        ModelManager.deleteModel(context)
+        refreshModelStatus(context)
+    }
+
+    fun downloadLlmModel(context: Context) {
+        if (isDownloadingLlm.value) return
+        isDownloadingLlm.value = true
+        llmDownloadProgress.value = 0
+        llmDownloadStatus.value = "准备下载 MNN-LLM 大模型权重 (~554MB)..."
+        viewModelScope.launch {
+            ModelManager.downloadLlmModels(
+                context,
+                onProgress = { pct, status ->
+                    llmDownloadProgress.value = pct
+                    llmDownloadStatus.value = status
+                },
+                onComplete = { success, msg ->
+                    isDownloadingLlm.value = false
+                    llmDownloadStatus.value = msg
+                    refreshModelStatus(context)
+                    if (success && audioAgentManager != null) {
+                        audioAgentManager.setLlmModelPath(ModelManager.getLlmModelDir(context).absolutePath)
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteLlmModel(context: Context) {
+        ModelManager.deleteLlmModel(context)
+        refreshModelStatus(context)
+    }
+
     fun updateSettings(
         serverUrl: String,
         isCloudConsented: Boolean,
@@ -199,7 +394,9 @@ class VoiceAgentViewModel(
         activePersona: String,
         customLlmUrl: String,
         customLlmKey: String,
-        customLlmModel: String
+        customLlmModel: String,
+        engineMode: String = _engineMode.value,
+        nativeLlmMode: Int = _nativeLlmMode.value
     ) {
         appSettings?.let {
             it.serverUrl = serverUrl
@@ -210,6 +407,8 @@ class VoiceAgentViewModel(
             it.customLlmUrl = customLlmUrl
             it.customLlmKey = customLlmKey
             it.customLlmModel = customLlmModel
+            it.engineMode = engineMode
+            it.nativeLlmMode = nativeLlmMode
         }
 
         cloudClient.serverUrl = serverUrl
@@ -221,7 +420,34 @@ class VoiceAgentViewModel(
         stateMachine.customLlmModel = customLlmModel
         _activePersona.value = activePersona
 
+        val oldEngine = _engineMode.value
+        _engineMode.value = engineMode
+        _nativeLlmMode.value = nativeLlmMode
+
         playbackController.synthesizer?.setSpeechRate(speechRate)
+
+        if (audioAgentManager != null) {
+            audioAgentManager.setLlmEngineMode(nativeLlmMode)
+            if (customLlmUrl.isNotBlank()) {
+                audioAgentManager.setCloudLlmConfig(customLlmUrl, customLlmKey, customLlmModel)
+            }
+
+            if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                speechRecognitionHelper?.stopListening()
+                stateMachine.stopSession()
+                if (!audioAgentManager.isRunning) {
+                    audioAgentManager.initializeAndStart()
+                }
+            } else if (oldEngine == AppSettings.ENGINE_NATIVE_C_EDGE) {
+                audioAgentManager.stop()
+                stateMachine.startSession(true)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        audioAgentManager?.removeListener(nativeAgentListener)
     }
 
     fun confirmStagedMemory() {

@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
             initSpeechHelper()
         }
 
+        val audioAgentManager = com.ai.audioagent.manager.AudioAgentManager.getInstance(app)
+
         viewModel = VoiceAgentViewModel(
             stateMachine = app.stateMachine,
             memoryVault = app.memoryVault,
@@ -51,9 +53,10 @@ class MainActivity : ComponentActivity() {
             cloudClient = app.cloudClient,
             deviceId = app.deviceId,
             appSettings = app.appSettings,
-            speechRecognitionHelper = speechHelper
+            speechRecognitionHelper = speechHelper,
+            audioAgentManager = audioAgentManager
         )
-
+        viewModel.refreshModelStatus(this)
         // Automatically start session if permission is granted so user doesn't face dead STOPPED state
         if (hasMicPermission && viewModel.sessionState.value == SessionState.STOPPED) {
             viewModel.startSession(true)
