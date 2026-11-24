@@ -76,7 +76,8 @@ fun SettingsSheet(
         customLlmKey: String,
         customLlmModel: String,
         engineMode: String,
-        nativeLlmMode: Int
+        nativeLlmMode: Int,
+        isWakeWordEnabled: Boolean
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -92,6 +93,7 @@ fun SettingsSheet(
     var customLlmUrl by remember { mutableStateOf(appSettings.customLlmUrl) }
     var customLlmKey by remember { mutableStateOf(appSettings.customLlmKey) }
     var customLlmModel by remember { mutableStateOf(appSettings.customLlmModel) }
+    var isWakeWordEnabled by remember { mutableStateOf(appSettings.isWakeWordEnabled) }
 
     val asrReady by viewModel?.asrModelReady?.collectAsState() ?: remember { mutableStateOf(false) }
     val llmReady by viewModel?.llmModelReady?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -413,6 +415,35 @@ fun SettingsSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // 离线语音唤醒 (Wake Word / KWS)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "离线语音唤醒 (Wake Word)", fontSize = 14.sp, color = TextPrimary)
+                    Text(
+                        text = "支持呼唤 \"你好 Avatar\" / \"小精灵\" / \"你好小助手\" 自动唤醒并倾听",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = isWakeWordEnabled,
+                    onCheckedChange = {
+                        isWakeWordEnabled = it
+                        viewModel?.setWakeWordEnabled(it)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = AccentGreen,
+                        checkedTrackColor = AccentGreen.copy(alpha = 0.4f)
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             // 5. 云端实时处理授权
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -540,7 +571,8 @@ fun SettingsSheet(
                         customLlmKey,
                         customLlmModel,
                         engineMode,
-                        nativeLlmMode
+                        nativeLlmMode,
+                        isWakeWordEnabled
                     )
                     onDismiss()
                 },

@@ -128,6 +128,29 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeDestroy(
     jlong handle
 );
 
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetWakeWordEnabled(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jboolean enabled
+);
+
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeIsWakeWordEnabled(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle
+);
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetWakeWords(
+    JNIEnv* env,
+    jobject thiz,
+    jlong handle,
+    jobjectArray words_array
+);
+
 JNIEXPORT jboolean JNICALL
 Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeLoadTtsModel(
     JNIEnv* env,

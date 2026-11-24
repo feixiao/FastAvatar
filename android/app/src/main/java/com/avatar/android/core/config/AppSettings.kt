@@ -48,6 +48,10 @@ class AppSettings(context: Context) {
         get() = prefs.getInt(KEY_NATIVE_LLM_MODE, NATIVE_LLM_MNN_LOCAL)
         set(value) = prefs.edit().putInt(KEY_NATIVE_LLM_MODE, value).apply()
 
+    var isWakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
+
     companion object {
         const val DEFAULT_SERVER_URL = "http://10.0.2.2:8088"
         private const val KEY_SERVER_URL = "server_url"
@@ -64,5 +68,6 @@ class AppSettings(context: Context) {
         const val KEY_NATIVE_LLM_MODE = "native_llm_mode"
         const val NATIVE_LLM_MNN_LOCAL = 0
         const val NATIVE_LLM_HTTP_CLOUD = 1
+        const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     }
 }

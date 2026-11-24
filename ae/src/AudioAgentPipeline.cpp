@@ -13,6 +13,41 @@ static int64_t GetCurrentTimeMs() {
     ).count();
 }
 
+static std::string NormalizeTextForKws(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (std::isspace(c)) {
+            continue;
+        }
+        if (c == ',' || c == '.' || c == '!' || c == '?' || c == ':' || c == ';' ||
+            c == '-' || c == '_' || c == '"' || c == '\'' || c == '(' || c == ')' ||
+            c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '\\' ||
+            c == '~' || c == '`' || c == '@' || c == '#' || c == '$' || c == '%' ||
+            c == '^' || c == '&' || c == '*' || c == '+' || c == '=') {
+            continue;
+        }
+        if (c >= 0x80) {
+            if (i + 2 < input.size()) {
+                unsigned char c1 = c;
+                unsigned char c2 = static_cast<unsigned char>(input[i + 1]);
+                unsigned char c3 = static_cast<unsigned char>(input[i + 2]);
+                if ((c1 == 0xef && c2 == 0xbc && (c3 == 0x8c || c3 == 0x81 || c3 == 0x9f || c3 == 0x9a || c3 == 0x9b || c3 == 0x88 || c3 == 0x89)) ||
+                    (c1 == 0xe3 && c2 == 0x80 && (c3 == 0x82 || c3 == 0x81 || c3 == 0x8a || c3 == 0x8b)) ||
+                    (c1 == 0xe2 && c2 == 0x80 && (c3 == 0x9c || c3 == 0x9d || c3 == 0x98 || c3 == 0x99))) {
+                    i += 2;
+                    continue;
+                }
+            }
+            out.push_back(input[i]);
+        } else {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        }
+    }
+    return out;
+}
+
 /**
  * @brief 构造函数：初始化三大引擎（感知、认知、表达）与全双工底层音频 IO
  * 
@@ -172,6 +207,47 @@ void AudioAgentPipeline::SetState(AgentState new_state) {
     if (old_state != new_state && observer_.on_state_changed) {
         observer_.on_state_changed(new_state, old_state);
     }
+}
+
+void AudioAgentPipeline::SetWakeWordEnabled(bool enabled) {
+    wake_word_enabled_.store(enabled, std::memory_order_release);
+}
+
+bool AudioAgentPipeline::IsWakeWordEnabled() const {
+    return wake_word_enabled_.load(std::memory_order_acquire);
+}
+
+void AudioAgentPipeline::SetWakeWords(const std::vector<std::string>& words) {
+    std::lock_guard<std::mutex> lock(wake_words_mtx_);
+    wake_words_ = words;
+}
+
+std::vector<std::string> AudioAgentPipeline::GetWakeWords() const {
+    std::lock_guard<std::mutex> lock(wake_words_mtx_);
+    return wake_words_;
+}
+
+bool AudioAgentPipeline::MatchesWakeWord(const std::string& text, std::string* out_matched) const {
+    if (text.empty()) {
+        return false;
+    }
+    std::string norm_text = NormalizeTextForKws(text);
+    if (norm_text.empty()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(wake_words_mtx_);
+    for (const auto& kw : wake_words_) {
+        std::string norm_kw = NormalizeTextForKws(kw);
+        if (norm_kw.empty()) continue;
+        if (norm_text.find(norm_kw) != std::string::npos) {
+            if (out_matched) {
+                *out_matched = kw;
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -492,8 +568,25 @@ void AudioAgentPipeline::PerceptionWorkerLoop() {
                 // 助手说话中被用户插话打断！
                 TriggerBargeIn();
             } else if (cur_state == AgentState::IDLE) {
-                // 待命状态下检测到人声，开始倾听
+                if (!wake_word_enabled_.load(std::memory_order_relaxed)) {
+                    // 待命状态下若未启用唤醒词限制，检测到人声直接开始倾听
+                    SetState(AgentState::LISTENING);
+                }
+            }
+        }
+
+        if (cur_state == AgentState::IDLE && wake_word_enabled_.load(std::memory_order_relaxed)) {
+            // 待机状态且启用了离线唤醒词检测：持续从 ASR 引擎获取识别文本，检测是否包含热词/唤醒词
+            std::string partial = perception_engine_->GetRecognizedText(false);
+            std::string matched_kw;
+            if (!partial.empty() && MatchesWakeWord(partial, &matched_kw)) {
+                if (observer_.on_wake_word_detected) {
+                    observer_.on_wake_word_detected(matched_kw);
+                }
                 SetState(AgentState::LISTENING);
+            } else if (perception_engine_->IsEndpointDetected()) {
+                // 未命中唤醒词但已达到静音端点，清空 ASR 状态以防环境杂音累积
+                perception_engine_->Reset();
             }
         }
 

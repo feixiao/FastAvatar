@@ -98,6 +98,12 @@ class VoiceAgentViewModel(
     private val _nativeTelemetry = MutableStateFlow("")
     val nativeTelemetry: StateFlow<String> = _nativeTelemetry.asStateFlow()
 
+    private val _isWakeWordEnabled = MutableStateFlow(appSettings?.isWakeWordEnabled ?: true)
+    val isWakeWordEnabled: StateFlow<Boolean> = _isWakeWordEnabled.asStateFlow()
+
+    private val _wakeWordEvent = MutableStateFlow<String?>(null)
+    val wakeWordEvent: StateFlow<String?> = _wakeWordEvent.asStateFlow()
+
     val asrModelReady = MutableStateFlow(false)
     val llmModelReady = MutableStateFlow(false)
     val tinyVocaReady = MutableStateFlow(false)
@@ -167,6 +173,15 @@ class VoiceAgentViewModel(
         }
         override fun onLlmStats(statsJson: String) {
             _nativeTelemetry.value = statsJson
+        }
+        override fun onWakeWord(keyword: String) {
+            _wakeWordEvent.value = keyword
+            val msg = MessageItem(
+                id = "wake_word_${System.currentTimeMillis()}",
+                sender = MessageSender.SYSTEM,
+                text = "🎙️ 离线唤醒词触发: \"$keyword\""
+            )
+            _messages.value = _messages.value + msg
         }
     }
     init {
@@ -396,7 +411,8 @@ class VoiceAgentViewModel(
         customLlmKey: String,
         customLlmModel: String,
         engineMode: String = _engineMode.value,
-        nativeLlmMode: Int = _nativeLlmMode.value
+        nativeLlmMode: Int = _nativeLlmMode.value,
+        isWakeWordEnabled: Boolean = _isWakeWordEnabled.value
     ) {
         appSettings?.let {
             it.serverUrl = serverUrl
@@ -409,8 +425,8 @@ class VoiceAgentViewModel(
             it.customLlmModel = customLlmModel
             it.engineMode = engineMode
             it.nativeLlmMode = nativeLlmMode
+            it.isWakeWordEnabled = isWakeWordEnabled
         }
-
         cloudClient.serverUrl = serverUrl
         setCloudConsent(isCloudConsented)
 
@@ -424,6 +440,7 @@ class VoiceAgentViewModel(
         _engineMode.value = engineMode
         _nativeLlmMode.value = nativeLlmMode
 
+        _isWakeWordEnabled.value = isWakeWordEnabled
         playbackController.synthesizer?.setSpeechRate(speechRate)
 
         if (audioAgentManager != null) {
@@ -432,6 +449,7 @@ class VoiceAgentViewModel(
                 audioAgentManager.setCloudLlmConfig(customLlmUrl, customLlmKey, customLlmModel)
             }
 
+            audioAgentManager.setWakeWordEnabled(isWakeWordEnabled)
             if (engineMode == AppSettings.ENGINE_NATIVE_C_EDGE) {
                 speechRecognitionHelper?.stopListening()
                 stateMachine.stopSession()
@@ -443,6 +461,16 @@ class VoiceAgentViewModel(
                 stateMachine.startSession(true)
             }
         }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        _isWakeWordEnabled.value = enabled
+        appSettings?.isWakeWordEnabled = enabled
+        audioAgentManager?.setWakeWordEnabled(enabled)
+    }
+
+    fun clearWakeWordEvent() {
+        _wakeWordEvent.value = null
     }
 
     override fun onCleared() {

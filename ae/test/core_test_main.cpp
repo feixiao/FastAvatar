@@ -1688,6 +1688,70 @@ static void TestTinyVocaTtsEngineSuite() {
     LogPass("TinyVocaTtsEngine & TextFrontend passed successfully.");
 }
 
+static void TestWakeWordKwsSuite() {
+    std::cout << "=== Running Test: Wake Word Detection & KWS Suite ===" << std::endl;
+
+    auto perception = std::make_shared<SimulatedPerceptionEngine>();
+    auto llm = std::make_shared<SimulatedLlmEngine>();
+    auto tts = std::make_shared<SimulatedTtsEngine>();
+
+    std::string detected_kw;
+    PipelineObserver observer;
+    observer.on_wake_word_detected = [&](const std::string& kw) {
+        detected_kw = kw;
+    };
+
+    AudioAgentPipeline pipeline(perception, llm, tts, observer);
+
+    // 1. Initial wake word state
+    assert(!pipeline.IsWakeWordEnabled());
+    pipeline.SetWakeWordEnabled(true);
+    assert(pipeline.IsWakeWordEnabled());
+
+    // 2. Default wake words: "你好avatar", "你好小助手", "小精灵", "avatar", "你好阿凡达"
+    auto words = pipeline.GetWakeWords();
+    assert(words.size() == 5);
+
+    // 3. Normalized matching tests
+    std::string matched;
+    assert(pipeline.MatchesWakeWord("你好 Avatar", &matched));
+    assert(matched == "你好avatar");
+
+    assert(pipeline.MatchesWakeWord("  你好 Avatar！ 今天天气怎么样？ ", &matched));
+    assert(matched == "你好avatar");
+
+    assert(pipeline.MatchesWakeWord("小精灵，放首歌听听", &matched));
+    assert(matched == "小精灵");
+
+    assert(pipeline.MatchesWakeWord("你好小助手", &matched));
+    assert(matched == "你好小助手");
+
+    assert(pipeline.MatchesWakeWord("你好阿凡达！", &matched));
+    assert(matched == "你好阿凡达");
+
+    assert(pipeline.MatchesWakeWord("avatar", &matched));
+
+    // Negative matches
+    assert(!pipeline.MatchesWakeWord("今天天气不错", &matched));
+    assert(!pipeline.MatchesWakeWord("帮我关掉车窗", &matched));
+    assert(!pipeline.MatchesWakeWord("", &matched));
+
+    // 4. Custom wake words
+    pipeline.SetWakeWords({"芝麻开门", "hey avatar", "小度小度"});
+    assert(pipeline.GetWakeWords().size() == 3);
+
+    assert(pipeline.MatchesWakeWord("芝麻开门！", &matched));
+    assert(matched == "芝麻开门");
+    assert(pipeline.MatchesWakeWord("Hey Avatar, help me", &matched));
+    assert(matched == "hey avatar");
+    assert(!pipeline.MatchesWakeWord("小精灵", &matched));
+
+    // 5. Restore default wake words
+    pipeline.SetWakeWords({"你好avatar", "你好小助手", "小精灵", "avatar", "你好阿凡达"});
+
+    LogPass("Wake Word Detection & KWS Suite passed successfully.");
+}
+
 
 
 void RunCoreTestSuites() {
@@ -1749,6 +1813,8 @@ void RunCoreTestSuites() {
     TestSherpaOnnxTtsEngineSuite();
     std::cout << std::endl;
     TestTinyVocaTtsEngineSuite();
+    std::cout << std::endl;
+    TestWakeWordKwsSuite();
     std::cout << std::endl;
 
     std::cout << COLOR_GREEN << "ALL 18 TEST SUITES PASSED SUCCESSFULLY!" << COLOR_RESET << "\n\n";

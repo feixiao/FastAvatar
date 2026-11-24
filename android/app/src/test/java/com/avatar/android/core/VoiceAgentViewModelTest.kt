@@ -121,4 +121,36 @@ class VoiceAgentViewModelTest {
         val messages = viewModel.messages.value
         assertTrue(messages.any { it.text == "你好，小助手" })
     }
+
+    @Test
+    fun testWakeWordDefaultAndToggle() {
+        assertTrue(viewModel.isWakeWordEnabled.value)
+
+        viewModel.setWakeWordEnabled(false)
+        assertEquals(false, viewModel.isWakeWordEnabled.value)
+
+        viewModel.setWakeWordEnabled(true)
+        assertTrue(viewModel.isWakeWordEnabled.value)
+    }
+
+    @Test
+    fun testWakeWordEventClearAndSettingsUpdate() {
+        assertEquals(null, viewModel.wakeWordEvent.value)
+
+        viewModel.updateSettings(
+            serverUrl = "http://localhost:8088",
+            isCloudConsented = true,
+            autoTts = true,
+            speechRate = 1.0f,
+            activePersona = "companion",
+            customLlmUrl = "",
+            customLlmKey = "",
+            customLlmModel = "",
+            isWakeWordEnabled = false
+        )
+        assertEquals(false, viewModel.isWakeWordEnabled.value)
+
+        viewModel.clearWakeWordEvent()
+        assertEquals(null, viewModel.wakeWordEvent.value)
+    }
 }

@@ -106,6 +106,17 @@ fun VoiceAgentScreen(
 
     val engineMode by viewModel.engineMode.collectAsState()
     val nativePartialTranscript by viewModel.nativePartialTranscript.collectAsState()
+    val wakeWordEvent by viewModel.wakeWordEvent.collectAsState()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+
+    LaunchedEffect(wakeWordEvent) {
+        val kw = wakeWordEvent
+        if (!kw.isNullOrBlank()) {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            kotlinx.coroutines.delay(3000)
+            viewModel.clearWakeWordEvent()
+        }
+    }
     var showMemorySheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showConsentDialog by remember { mutableStateOf(false) }
@@ -198,6 +209,32 @@ fun VoiceAgentScreen(
                 onPet = { viewModel.petAvatar() },
                 modifier = Modifier.padding(vertical = 4.dp)
             )
+
+            // 2. Real-time Wake Word Detection Alert Banner
+            AnimatedVisibility(visible = !wakeWordEvent.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E3A2B)),
+                    shape = RoundedCornerShape(10.dp),
+                    border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(AccentGreen))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎙️", fontSize = 14.sp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "已识别离线唤醒词: \"${wakeWordEvent}\"，正在为您服务！",
+                            fontSize = 12.sp,
+                            color = AccentGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
 
             // 2. Real-time Voice Recognition Banner
             AnimatedVisibility(visible = isVoiceListening) {
@@ -477,7 +514,7 @@ fun VoiceAgentScreen(
         SettingsSheet(
             appSettings = viewModel.appSettings,
             viewModel = viewModel,
-            onSaveSettings = { url, consent, autoTts, rate, persona, llmUrl, llmKey, llmModel, engMode, natMode ->
+            onSaveSettings = { url, consent, autoTts, rate, persona, llmUrl, llmKey, llmModel, engMode, natMode, wakeWord ->
                 viewModel.updateSettings(
                     serverUrl = url,
                     isCloudConsented = consent,
@@ -488,7 +525,8 @@ fun VoiceAgentScreen(
                     customLlmKey = llmKey,
                     customLlmModel = llmModel,
                     engineMode = engMode,
-                    nativeLlmMode = natMode
+                    nativeLlmMode = natMode,
+                    isWakeWordEnabled = wakeWord
                 )
             },
             onDismiss = { showSettingsSheet = false }

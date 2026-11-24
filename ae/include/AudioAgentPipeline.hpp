@@ -40,6 +40,7 @@ struct PipelineObserver {
     std::function<void(const std::string& user_query, const std::string& assistant_response, bool was_interrupted, const AffectiveState& affect_start, const AffectiveState& affect_end)> on_turn_completed_affective;
     std::function<void(const std::string& action_name, const std::string& raw_tag)> on_action;
     std::function<void(const std::string& action_name, const std::string& direction, float distance)> on_action_command;
+    std::function<void(const std::string& keyword)> on_wake_word_detected;
 };
 
 /**
@@ -142,6 +143,13 @@ public:
     void SetSystemPrompt(const std::string& system_prompt) {
         memory_.SetSystemPrompt(system_prompt);
     }
+
+    // Wake Word (Keyword Spotting) Management
+    void SetWakeWordEnabled(bool enabled);
+    bool IsWakeWordEnabled() const;
+    void SetWakeWords(const std::vector<std::string>& words);
+    std::vector<std::string> GetWakeWords() const;
+    bool MatchesWakeWord(const std::string& text, std::string* out_matched = nullptr) const;
 
 
     ThreeTierMemory& GetMemory() { return memory_; }
@@ -256,6 +264,11 @@ private:
     std::mutex cloud_turn_mtx_;
     std::unique_ptr<StreamingSentenceChunker> cloud_chunker_;
     std::string cloud_assistant_response_;
+
+    // Wake Word State
+    std::atomic<bool> wake_word_enabled_{false};
+    mutable std::mutex wake_words_mtx_;
+    std::vector<std::string> wake_words_{"你好avatar", "你好小助手", "小精灵", "avatar", "你好阿凡达"};
 };
 
 } // namespace audio_agent

@@ -110,6 +110,10 @@ class AudioAgentManager private constructor(private val appContext: Context) : A
                 Log.i(TAG, "Configured on-device TinyVoca-zh 24kHz TTS model: $tinyVocaPath")
             }
         }
+        // Configure wake word detection from settings
+        val appSettings = com.avatar.android.core.config.AppSettings(appContext)
+        nativeEngine.setWakeWordEnabled(appSettings.isWakeWordEnabled)
+
 
         val started = nativeEngine.start()
         if (started) {
@@ -140,6 +144,18 @@ class AudioAgentManager private constructor(private val appContext: Context) : A
     fun triggerBargeIn() {
         textToSpeech?.stop()
         nativeEngine.triggerBargeIn()
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        nativeEngine.setWakeWordEnabled(enabled)
+    }
+
+    fun isWakeWordEnabled(): Boolean {
+        return nativeEngine.isWakeWordEnabled()
+    }
+
+    fun setWakeWords(words: Array<String>) {
+        nativeEngine.setWakeWords(words)
     }
 
     fun submitUserQuery(query: String) {
@@ -380,6 +396,12 @@ class AudioAgentManager private constructor(private val appContext: Context) : A
     override fun onLlmStats(statsJson: String) {
         for (l in listeners) {
             l.onLlmStats(statsJson)
+        }
+    }
+
+    override fun onWakeWord(keyword: String) {
+        for (l in listeners) {
+            l.onWakeWord(keyword)
         }
     }
 

@@ -38,6 +38,7 @@ struct JniBridgeContext {
     jmethodID mid_on_tool_call{nullptr};
     jmethodID mid_on_barge_in{nullptr};
     jmethodID mid_on_watchdog_fallback{nullptr};
+    jmethodID mid_on_wake_word{nullptr};
 
     /**
      * @brief 跨线程安全执行 JNI 回调辅助函数
@@ -99,6 +100,7 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeCreate(
     ctx->mid_on_barge_in = env->GetMethodID(cls, "onNativeBargeIn", "(Ljava/lang/String;)V");
     ctx->mid_on_watchdog_fallback = env->GetMethodID(cls, "onNativeWatchdogFallback", "(Ljava/lang/String;)V");
     ctx->mid_on_llm_stats = env->GetMethodID(cls, "onNativeLlmStats", "(Ljava/lang/String;)V");
+    ctx->mid_on_wake_word = env->GetMethodID(cls, "onNativeWakeWord", "(Ljava/lang/String;)V");
 
     std::string sys_prompt;
     if (system_prompt) {
@@ -211,6 +213,16 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeCreate(
                          stats.is_prefix_hit ? "true" : "false");
                 jstring js = env->NewStringUTF(json_buf);
                 env->CallVoidMethod(ctx->listener_global_ref, ctx->mid_on_llm_stats, js);
+                env->DeleteLocalRef(js);
+            }
+        });
+    };
+
+    observer.on_wake_word_detected = [ctx](const std::string& keyword) {
+        ctx->CallVoidMethodWithEnv([ctx, keyword](JNIEnv* env) {
+            if (ctx->mid_on_wake_word) {
+                jstring js = env->NewStringUTF(keyword.c_str());
+                env->CallVoidMethod(ctx->listener_global_ref, ctx->mid_on_wake_word, js);
                 env->DeleteLocalRef(js);
             }
         });
@@ -548,6 +560,59 @@ Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeDestroy(
         }
         delete ctx;
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetWakeWordEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (ctx && ctx->pipeline) {
+        ctx->pipeline->SetWakeWordEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeIsWakeWordEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (ctx && ctx->pipeline) {
+        return ctx->pipeline->IsWakeWordEnabled() ? JNI_TRUE : JNI_FALSE;
+    }
+    return JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ai_audioagent_nativebridge_AudioAgentNative_nativeSetWakeWords(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jobjectArray words_array
+) {
+    auto* ctx = reinterpret_cast<JniBridgeContext*>(handle);
+    if (!ctx || !ctx->pipeline || !words_array) return;
+
+    jsize len = env->GetArrayLength(words_array);
+    std::vector<std::string> words;
+    words.reserve(len);
+    for (jsize i = 0; i < len; ++i) {
+        auto* jstr = static_cast<jstring>(env->GetObjectArrayElement(words_array, i));
+        if (jstr) {
+            const char* str = env->GetStringUTFChars(jstr, nullptr);
+            if (str) {
+                words.emplace_back(str);
+                env->ReleaseStringUTFChars(jstr, str);
+            }
+            env->DeleteLocalRef(jstr);
+        }
+    }
+    ctx->pipeline->SetWakeWords(words);
 }
 
 JNIEXPORT jboolean JNICALL

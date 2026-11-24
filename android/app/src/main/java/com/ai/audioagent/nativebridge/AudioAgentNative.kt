@@ -28,6 +28,7 @@ interface AudioAgentListener {
     fun onBargeIn(spokenTextRetained: String)
     fun onWatchdogFallback(reason: String)
     fun onLlmStats(statsJson: String) {}
+    fun onWakeWord(keyword: String) {}
 }
 
 /**
@@ -99,6 +100,34 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
     fun triggerBargeIn() {
         if (nativeHandle != 0L) {
             nativeTriggerBargeIn(nativeHandle)
+        }
+    }
+
+    /**
+     * Enables or disables offline wake word (keyword spotting) detection
+     */
+    fun setWakeWordEnabled(enabled: Boolean) {
+        if (nativeHandle != 0L) {
+            nativeSetWakeWordEnabled(nativeHandle, enabled)
+        }
+    }
+
+    /**
+     * Checks if offline wake word detection is enabled
+     */
+    fun isWakeWordEnabled(): Boolean {
+        if (nativeHandle != 0L) {
+            return nativeIsWakeWordEnabled(nativeHandle)
+        }
+        return false
+    }
+
+    /**
+     * Sets custom wake word keywords
+     */
+    fun setWakeWords(words: Array<String>) {
+        if (nativeHandle != 0L) {
+            nativeSetWakeWords(nativeHandle, words)
         }
     }
 
@@ -269,6 +298,11 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
         listener?.onLlmStats(statsJson)
     }
 
+    @Suppress("unused")
+    fun onNativeWakeWord(keyword: String) {
+        listener?.onWakeWord(keyword)
+    }
+
     // -------------------------------------------------------------
     // External Native Function Declarations
     // -------------------------------------------------------------
@@ -300,6 +334,9 @@ class AudioAgentNative(private val listener: AudioAgentListener? = null) {
     ): Boolean
     private external fun nativeSetTtsVoice(handle: Long, sid: Int)
     private external fun nativeSetTtsSpeed(handle: Long, speed: Float)
+    private external fun nativeSetWakeWordEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeIsWakeWordEnabled(handle: Long): Boolean
+    private external fun nativeSetWakeWords(handle: Long, words: Array<String>)
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT: String =
