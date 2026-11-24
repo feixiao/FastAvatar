@@ -7,7 +7,8 @@ import java.nio.charset.StandardCharsets
 
 class MemoryVault(
     private val storageFile: File,
-    val deviceId: String
+    val deviceId: String,
+    private val crypto: VaultCrypto = KeyStoreVaultCrypto()
 ) {
     private val gson = Gson()
     private val lock = Any()
@@ -26,7 +27,14 @@ class MemoryVault(
             memories.clear()
             if (storageFile.exists() && storageFile.length() > 0) {
                 try {
-                    val json = storageFile.readText(StandardCharsets.UTF_8)
+                    val rawBytes = storageFile.readBytes()
+                    val json = if (crypto.isEncrypted(rawBytes)) {
+                        val decrypted = crypto.decrypt(rawBytes)
+                        String(decrypted, StandardCharsets.UTF_8)
+                    } else {
+                        // Legacy plaintext JSON file detected! Read directly, auto-migrated on next persist.
+                        String(rawBytes, StandardCharsets.UTF_8)
+                    }
                     val type = object : TypeToken<List<MemoryItem>>() {}.type
                     val list: List<MemoryItem>? = gson.fromJson(json, type)
                     if (list != null) {
@@ -44,7 +52,13 @@ class MemoryVault(
         val allOtherDevices = mutableListOf<MemoryItem>()
         if (storageFile.exists() && storageFile.length() > 0) {
             try {
-                val json = storageFile.readText(StandardCharsets.UTF_8)
+                val rawBytes = storageFile.readBytes()
+                val json = if (crypto.isEncrypted(rawBytes)) {
+                    val decrypted = crypto.decrypt(rawBytes)
+                    String(decrypted, StandardCharsets.UTF_8)
+                } else {
+                    String(rawBytes, StandardCharsets.UTF_8)
+                }
                 val type = object : TypeToken<List<MemoryItem>>() {}.type
                 val existing: List<MemoryItem>? = gson.fromJson(json, type)
                 if (existing != null) {
@@ -56,7 +70,20 @@ class MemoryVault(
         }
         val combined = allOtherDevices + memories
         val json = gson.toJson(combined)
-        storageFile.writeText(json, StandardCharsets.UTF_8)
+        val plaintextBytes = json.toByteArray(StandardCharsets.UTF_8)
+        val encryptedBytes = crypto.encrypt(plaintextBytes)
+
+        val tempFile = File(storageFile.parentFile ?: File("."), "${storageFile.name}.tmp")
+        tempFile.writeBytes(encryptedBytes)
+        if (tempFile.exists()) {
+            if (storageFile.exists()) storageFile.delete()
+            tempFile.renameTo(storageFile)
+        }
+    }
+
+    fun isFileEncrypted(): Boolean {
+        if (!storageFile.exists() || storageFile.length() < 4) return false
+        return crypto.isEncrypted(storageFile.readBytes())
     }
 
     /**

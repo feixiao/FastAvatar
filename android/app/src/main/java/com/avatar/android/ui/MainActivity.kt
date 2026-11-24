@@ -95,9 +95,20 @@ class MainActivity : ComponentActivity() {
 
     private fun initSpeechHelper() {
         if (speechHelper == null) {
-            speechHelper = SpeechRecognitionHelper(this) { text ->
-                viewModel.submitUtterance(text)
-            }
+            val app = application as VoiceApplication
+            val audioAgentManager = com.ai.audioagent.manager.AudioAgentManager.getInstance(app)
+            speechHelper = SpeechRecognitionHelper(
+                context = this,
+                onFinalResult = { text ->
+                    if (::viewModel.isInitialized) {
+                        viewModel.submitUtterance(text)
+                    }
+                },
+                audioAgentManager = audioAgentManager,
+                onFallbackNotice = { notice ->
+                    android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_LONG).show()
+                }
+            )
         }
     }
 

@@ -114,18 +114,18 @@ class VoiceAgentViewModel(
         override fun onStateChanged(newState: AgentState, oldState: AgentState) {
             // State transition observed
         }
-        override fun onAsrPartial(partial: String) {
+        override fun onAsrPartial(partialText: String) {
             if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE) {
-                _nativePartialTranscript.value = partial
+                _nativePartialTranscript.value = partialText
             }
         }
-        override fun onAsrFinal(finalSentence: String) {
-            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && finalSentence.isNotBlank()) {
+        override fun onAsrFinal(finalText: String) {
+            if (_engineMode.value == AppSettings.ENGINE_NATIVE_C_EDGE && finalText.isNotBlank()) {
                 _nativePartialTranscript.value = ""
                 val userMsg = MessageItem(
                     id = "native_user_${System.currentTimeMillis()}",
                     sender = MessageSender.USER,
-                    text = finalSentence
+                    text = finalText
                 )
                 _messages.value = _messages.value + userMsg
             }
@@ -148,11 +148,11 @@ class VoiceAgentViewModel(
             )
             _messages.value = _messages.value + sysMsg
         }
-        override fun onBargeIn(spokenText: String) {
+        override fun onBargeIn(spokenTextRetained: String) {
             val msg = MessageItem(
                 id = "native_barge_${System.currentTimeMillis()}",
                 sender = MessageSender.SYSTEM,
-                text = "⚡ C++ 原生全双工插话打断生效 (<5ms): $spokenText",
+                text = "⚡ C++ 原生全双工插话打断生效 (<5ms): $spokenTextRetained",
                 isInterrupted = true
             )
             _messages.value = _messages.value + msg
