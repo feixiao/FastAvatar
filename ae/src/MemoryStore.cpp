@@ -3,6 +3,10 @@
 #include <chrono>
 #include <sstream>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace avatar_harness {
 
@@ -166,7 +170,20 @@ bool MemoryStore::Load(const std::string& custom_path) {
     if (content.empty()) {
         return false;
     }
-    return FromJson(content);
+    if (!FromJson(content)) {
+        return false;
+    }
+    std::string sidecar_path = path + ".vectors.f32";
+    if (fs_->FileExists(sidecar_path)) {
+        std::string bin = fs_->ReadFile(sidecar_path);
+        if (!bin.empty() && (bin.size() % sizeof(float) == 0)) {
+            std::lock_guard<std::mutex> lock(mtx_);
+            size_t count = bin.size() / sizeof(float);
+            vector_blob_.resize(count);
+            std::memcpy(vector_blob_.data(), bin.data(), bin.size());
+        }
+    }
+    return true;
 }
 
 bool MemoryStore::Save(const std::string& custom_path) {
@@ -175,7 +192,21 @@ bool MemoryStore::Save(const std::string& custom_path) {
     // 快照与写盘在同一把锁内：多个写者按序落盘，后写者的快照一定不旧于先写者
     std::lock_guard<std::mutex> save_lock(save_mtx_);
     std::string json_data = ToJson();
-    return fs_->WriteFile(path, json_data);
+    if (!fs_->WriteFile(path, json_data)) {
+        return false;
+    }
+    std::string sidecar_data;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!vector_blob_.empty()) {
+            sidecar_data.resize(vector_blob_.size() * sizeof(float));
+            std::memcpy(&sidecar_data[0], vector_blob_.data(), sidecar_data.size());
+        }
+    }
+    if (!sidecar_data.empty()) {
+        return fs_->WriteFile(path + ".vectors.f32", sidecar_data);
+    }
+    return true;
 }
 
 void MemoryStore::AddFact(const std::string& fact_text, int64_t timestamp_ms) {
@@ -462,8 +493,27 @@ std::string MemoryStore::ToJson() const {
         if (i + 1 < episodes_.size()) oss << ",";
         oss << "\n";
     }
-    oss << "  ]\n";
-    oss << "  ,\n";
+    oss << "  ],\n";
+    // Evidences (Candidate F)
+    oss << "  \"vector_dims\": " << vector_dims_ << ",\n";
+    oss << "  \"evidences\": [\n";
+    for (size_t i = 0; i < evidences_.size(); ++i) {
+        const auto& ev = evidences_[i];
+        oss << "    {\"id\":\"" << JsonEscape(ev.id)
+            << "\",\"turn_id\":\"" << JsonEscape(ev.turn_id)
+            << "\",\"claim\":\"" << JsonEscape(ev.claim)
+            << "\",\"raw_quote\":\"" << JsonEscape(ev.raw_quote)
+            << "\",\"tags\":[";
+        for (size_t ti = 0; ti < ev.tags.size(); ++ti) {
+            oss << "\"" << JsonEscape(ev.tags[ti]) << "\"";
+            if (ti + 1 < ev.tags.size()) oss << ",";
+        }
+        oss << "],\"created_at_ms\":" << ev.created_at_ms
+            << ",\"vector_index\":" << ev.vector_index << "}";
+        if (i + 1 < evidences_.size()) oss << ",";
+        oss << "\n";
+    }
+    oss << "  ],\n";
     // Affective Profile
     oss << "  \"affective_profile\": {\n";
     oss << "    \"preferred_persona_on_sad\": \"" << JsonEscape(affective_profile_.preferred_persona_on_sad) << "\",\n";
@@ -496,6 +546,8 @@ bool MemoryStore::FromJson(const std::string& json_str) {
     profiles_.clear();
     facts_.clear();
     episodes_.clear();
+    evidences_.clear();
+    vector_dims_ = static_cast<size_t>(std::max<int64_t>(0, ExtractJsonInt64(json_str, "vector_dims")));
 
     // 简单高效的状态流式解析器
     // 1. 解析 facts
@@ -603,8 +655,273 @@ bool MemoryStore::FromJson(const std::string& json_str) {
         }
     }
 
+    // 5. 解析 evidences (Candidate F)
+    size_t ev_pos = json_str.find("\"evidences\"");
+    if (ev_pos != std::string::npos) {
+        size_t arr_start = json_str.find('[', ev_pos);
+        size_t arr_end = (arr_start != std::string::npos) ? FindMatchingBracket(json_str, arr_start, '[', ']') : std::string::npos;
+        if (arr_start != std::string::npos && arr_end != std::string::npos) {
+            size_t cursor = arr_start + 1;
+            while (cursor < arr_end) {
+                size_t obj_start = json_str.find('{', cursor);
+                if (obj_start == std::string::npos || obj_start >= arr_end) break;
+                size_t obj_end = FindMatchingBracket(json_str, obj_start, '{', '}');
+                if (obj_end == std::string::npos || obj_end > arr_end) break;
+
+                std::string obj_str = json_str.substr(obj_start, obj_end - obj_start + 1);
+                EvidenceItem ev;
+                ev.id = ExtractJsonString(obj_str, "id");
+                ev.turn_id = ExtractJsonString(obj_str, "turn_id");
+                ev.claim = ExtractJsonString(obj_str, "claim");
+                ev.raw_quote = ExtractJsonString(obj_str, "raw_quote");
+                ev.tags = ExtractJsonStringArray(obj_str, "tags");
+                ev.created_at_ms = ExtractJsonInt64(obj_str, "created_at_ms");
+                ev.vector_index = static_cast<int32_t>(ExtractJsonInt64(obj_str, "vector_index"));
+                if (!ev.claim.empty() && !ev.raw_quote.empty()) {
+                    evidences_.push_back(std::move(ev));
+                }
+                cursor = obj_end + 1;
+            }
+        }
+    }
+
     NotifyChangedLocked();
     return true;
+}
+
+namespace {
+
+// UTF-8 codepoint 拆分为单字与双字 n-gram，兼顾中英文检索
+std::vector<std::string> ExtractUtf8Chars(const std::string& text) {
+    std::vector<std::string> chars;
+    for (size_t i = 0; i < text.size();) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t len = 1;
+        if ((c & 0x80) == 0) {
+            len = 1;
+        } else if ((c & 0xE0) == 0xC0) {
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            len = 4;
+        }
+        if (i + len > text.size()) len = 1;
+        std::string ch = text.substr(i, len);
+        if (len == 1 && ch[0] >= 'A' && ch[0] <= 'Z') {
+            ch[0] = static_cast<char>(ch[0] - 'A' + 'a');
+        }
+        if (!(len == 1 && static_cast<unsigned char>(ch[0]) <= 32)) {
+            chars.push_back(std::move(ch));
+        }
+        i += len;
+    }
+    return chars;
+}
+
+std::vector<std::string> TokenizeForBm25(const std::string& text) {
+    auto chars = ExtractUtf8Chars(text);
+    std::vector<std::string> tokens;
+    tokens.reserve(chars.size() * 2);
+    for (size_t i = 0; i < chars.size(); ++i) {
+        tokens.push_back(chars[i]);
+        if (i + 1 < chars.size()) {
+            tokens.push_back(chars[i] + chars[i + 1]);
+        }
+    }
+    return tokens;
+}
+
+std::string NormalizeForQuoteCheck(const std::string& s) {
+    auto chars = ExtractUtf8Chars(s);
+    std::string out;
+    out.reserve(s.size());
+    for (const auto& ch : chars) {
+        if (ch == "," || ch == "." || ch == "!" || ch == "?" || ch == ";" || ch == ":" ||
+            ch == "'" || ch == "\"" || ch == "，" || ch == "。" || ch == "！" || ch == "？" ||
+            ch == "；" || ch == "：" || ch == "“" || ch == "”" || ch == "、") {
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+double CosineSimilarity(const float* a, const float* b, size_t dims) {
+    if (!a || !b || dims == 0) return 0.0;
+    double dot = 0.0, na = 0.0, nb = 0.0;
+    for (size_t i = 0; i < dims; ++i) {
+        double va = a[i];
+        double vb = b[i];
+        dot += va * vb;
+        na += va * va;
+        nb += vb * vb;
+    }
+    if (na <= 1e-12 || nb <= 1e-12) return 0.0;
+    return dot / (std::sqrt(na) * std::sqrt(nb));
+}
+
+} // namespace
+
+bool MemoryStore::VerifyRawQuote(const std::string& source_text, const std::string& raw_quote) {
+    std::string norm_src = NormalizeForQuoteCheck(source_text);
+    std::string norm_quote = NormalizeForQuoteCheck(raw_quote);
+    if (norm_quote.empty() || norm_src.empty()) return false;
+    return norm_src.find(norm_quote) != std::string::npos;
+}
+
+bool MemoryStore::AddEvidence(
+    EvidenceItem item,
+    const std::string& source_text,
+    const std::vector<float>& embedding
+) {
+    if (item.claim.empty() || !VerifyRawQuote(source_text, item.raw_quote)) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (const auto& existing : evidences_) {
+        if (existing.claim == item.claim && existing.raw_quote == item.raw_quote) {
+            return false; // 去重
+        }
+    }
+
+    if (item.created_at_ms <= 0) {
+        item.created_at_ms = GetCurrentTimeMs();
+    }
+    if (item.id.empty()) {
+        item.id = "ev-" + std::to_string(evidences_.size() + 1) + "-" + std::to_string(item.created_at_ms);
+    }
+
+    item.vector_index = -1;
+    if (!embedding.empty()) {
+        if (vector_dims_ == 0) {
+            vector_dims_ = embedding.size();
+        }
+        if (embedding.size() == vector_dims_) {
+            item.vector_index = static_cast<int32_t>(vector_blob_.size() / vector_dims_);
+            vector_blob_.insert(vector_blob_.end(), embedding.begin(), embedding.end());
+        }
+    }
+
+    evidences_.push_back(std::move(item));
+    NotifyChangedLocked();
+    return true;
+}
+
+std::vector<EvidenceItem> MemoryStore::GetAllEvidences() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return evidences_;
+}
+
+size_t MemoryStore::GetVectorDims() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return vector_dims_;
+}
+
+std::vector<EvidenceItem> MemoryStore::RetrieveRelevantEvidence(
+    const std::string& query,
+    size_t top_k,
+    const std::vector<float>& query_embedding
+) const {
+    std::vector<EvidenceItem> docs;
+    size_t dims = 0;
+    std::vector<float> blob;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        docs = evidences_;
+        dims = vector_dims_;
+        blob = vector_blob_;
+    }
+
+    if (docs.empty() || top_k == 0) return {};
+
+    auto query_tokens = TokenizeForBm25(query);
+    bool use_vec = (!query_embedding.empty() && dims > 0 && query_embedding.size() == dims);
+
+    std::vector<std::vector<std::string>> doc_tokens(docs.size());
+    std::vector<std::unordered_map<std::string, int>> doc_tfs(docs.size());
+    std::unordered_map<std::string, int> doc_freq;
+    size_t total_len = 0;
+
+    for (size_t i = 0; i < docs.size(); ++i) {
+        std::string combined = docs[i].claim + " " + docs[i].raw_quote;
+        for (const auto& t : docs[i].tags) {
+            combined += " " + t;
+        }
+        doc_tokens[i] = TokenizeForBm25(combined);
+        total_len += doc_tokens[i].size();
+        std::unordered_set<std::string> seen;
+        for (const auto& tok : doc_tokens[i]) {
+            doc_tfs[i][tok]++;
+            if (seen.insert(tok).second) {
+                doc_freq[tok]++;
+            }
+        }
+    }
+
+    double avg_len = docs.empty() ? 1.0 : static_cast<double>(total_len) / static_cast<double>(docs.size());
+    if (avg_len <= 0.0) avg_len = 1.0;
+
+    const double k1 = 1.2;
+    const double b = 0.75;
+    const double num_docs = static_cast<double>(docs.size());
+    const int64_t now_ms = GetCurrentTimeMs();
+
+    std::vector<double> bm25_scores(docs.size(), 0.0);
+    double max_bm25 = 0.0;
+
+    std::unordered_set<std::string> q_seen(query_tokens.begin(), query_tokens.end());
+    for (size_t i = 0; i < docs.size(); ++i) {
+        double score = 0.0;
+        double doc_len = static_cast<double>(doc_tokens[i].size());
+        for (const auto& qtok : q_seen) {
+            auto tf_it = doc_tfs[i].find(qtok);
+            if (tf_it == doc_tfs[i].end()) continue;
+            double tf = static_cast<double>(tf_it->second);
+            double df = static_cast<double>(doc_freq[qtok]);
+            double idf = std::log(1.0 + (num_docs - df + 0.5) / (df + 0.5));
+            if (idf < 0.1) idf = 0.1;
+            double tf_norm = (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (doc_len / avg_len)));
+            score += idf * tf_norm;
+        }
+        bm25_scores[i] = score;
+        if (score > max_bm25) max_bm25 = score;
+    }
+
+    struct Scored {
+        size_t idx;
+        double score;
+    };
+    std::vector<Scored> ranked;
+    for (size_t i = 0; i < docs.size(); ++i) {
+        double norm_bm25 = (max_bm25 > 0.0) ? (bm25_scores[i] / max_bm25) : 0.0;
+        double cos_sim = 0.0;
+        if (use_vec && docs[i].vector_index >= 0) {
+            size_t offset = static_cast<size_t>(docs[i].vector_index) * dims;
+            if (offset + dims <= blob.size()) {
+                cos_sim = std::max(0.0, CosineSimilarity(query_embedding.data(), blob.data() + offset, dims));
+            }
+        }
+        double combined = use_vec ? (0.5 * norm_bm25 + 0.5 * cos_sim) : norm_bm25;
+        if (combined <= 0.0) continue;
+
+        double age_days = std::max(0.0, static_cast<double>(now_ms - docs[i].created_at_ms) / 86400000.0);
+        double decay = 1.0 / (1.0 + std::log1p(age_days));
+        ranked.push_back({i, combined * decay});
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const Scored& a, const Scored& b) {
+        return a.score > b.score;
+    });
+
+    std::vector<EvidenceItem> out;
+    size_t limit = std::min(top_k, ranked.size());
+    out.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+        out.push_back(docs[ranked[i].idx]);
+    }
+    return out;
 }
 
 } // namespace avatar_harness

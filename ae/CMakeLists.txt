@@ -48,6 +48,8 @@ set(AE_SOURCES
     src/CloudBridge.cpp
     src/MemoryExtractor.cpp
     src/EvolutionWorker.cpp
+    src/PostSpeechClerk.cpp
+    src/ReflectionWorker.cpp
     src/ConversationRouter.cpp
     src/SkillRegistry.cpp
     src/CharacterRegistry.cpp

@@ -55,11 +55,44 @@ void CloudBridge::Abort() {
     }
 }
 
-std::string CloudBridge::BuildRequestBody(
+std::string CloudBridge::FormatTurnEnvelope(const TurnEnvelope& envelope) {
+    std::ostringstream env;
+    if (!envelope.exact_time_str.empty()) {
+        env << "【当前时间】: " << envelope.exact_time_str << "\n";
+    }
+    if (!envelope.volatile_affect_note.empty()) {
+        env << envelope.volatile_affect_note << "\n";
+    }
+    if (!envelope.dynamic_skill_snippet.empty()) {
+        env << envelope.dynamic_skill_snippet << "\n";
+    }
+    if (!envelope.relevant_facts.empty()) {
+        env << "【本轮召回证据与记忆】:\n";
+        for (const auto& fact : envelope.relevant_facts) {
+            env << "- " << fact << "\n";
+        }
+    }
+    if (!envelope.delivered_tools.empty()) {
+        env << "【刚送达的帮手结果（请自然转述给用户）】:\n";
+        for (const auto& item : envelope.delivered_tools) {
+            env << "- " << item << "\n";
+        }
+    }
+    if (!envelope.reflection_hint.empty()) {
+        env << "【后台策略提示】: " << envelope.reflection_hint << "\n";
+    }
+    std::string out = env.str();
+    if (!out.empty()) {
+        out = "<turn_context>\n" + out + "</turn_context>\n";
+    }
+    return out;
+}
+
+std::string CloudBridge::BuildRequestBodyCacheFriendly(
     const std::string& query,
-    const std::string& system_prompt,
+    const std::string& static_system_prompt,
     const std::vector<audio_agent::DialogueTurn>& history,
-    const std::vector<std::string>& relevant_facts,
+    const TurnEnvelope& envelope,
     const std::string& memory_profile_prompt
 ) const {
     std::ostringstream oss;
@@ -68,33 +101,40 @@ std::string CloudBridge::BuildRequestBody(
     oss << "  \"stream\": true,\n";
     oss << "  \"messages\": [\n";
 
-    // 1. System Prompt (合并人设 + 长期画像 + 检索事实)
+    // Layer 0 + Layer 1: 严格稳定的 System Prefix（不包含每轮易变事实/时间/情绪）
     std::ostringstream sys_content;
-    sys_content << system_prompt;
+    sys_content << static_system_prompt;
     if (!memory_profile_prompt.empty()) {
         sys_content << "\n" << memory_profile_prompt;
     }
-    if (!relevant_facts.empty()) {
-        sys_content << "\n【相关事实】:\n";
-        for (const auto& fact : relevant_facts) {
-            sys_content << "- " << fact << "\n";
-        }
-    }
-
     oss << "    {\"role\": \"system\", \"content\": \"" << JsonEscape(sys_content.str()) << "\"}";
 
-    // 2. 多轮历史对话上下文
+    // Layer 2: Append-Only 多轮历史对话上下文
     for (const auto& turn : history) {
         oss << ",\n    {\"role\": \"user\", \"content\": \"" << JsonEscape(turn.user_query) << "\"}";
         oss << ",\n    {\"role\": \"assistant\", \"content\": \"" << JsonEscape(turn.assistant_response) << "\"}";
     }
 
-    // 3. 当前用户提问
-    oss << ",\n    {\"role\": \"user\", \"content\": \"" << JsonEscape(query) << "\"}\n";
+    // Layer 3: 瞬态 TurnEnvelope 附着在最新一条 user 消息前
+    std::string env_prefix = FormatTurnEnvelope(envelope);
+    std::string final_user_msg = env_prefix.empty() ? query : (env_prefix + query);
+    oss << ",\n    {\"role\": \"user\", \"content\": \"" << JsonEscape(final_user_msg) << "\"}\n";
 
     oss << "  ]\n";
     oss << "}\n";
     return oss.str();
+}
+
+std::string CloudBridge::BuildRequestBody(
+    const std::string& query,
+    const std::string& system_prompt,
+    const std::vector<audio_agent::DialogueTurn>& history,
+    const std::vector<std::string>& relevant_facts,
+    const std::string& memory_profile_prompt
+) const {
+    TurnEnvelope env;
+    env.relevant_facts = relevant_facts;
+    return BuildRequestBodyCacheFriendly(query, system_prompt, history, env, memory_profile_prompt);
 }
 
 bool CloudBridge::ExecuteCloudTurnAsync(
@@ -102,6 +142,18 @@ bool CloudBridge::ExecuteCloudTurnAsync(
     const std::string& system_prompt,
     const std::vector<audio_agent::DialogueTurn>& history,
     const std::vector<std::string>& relevant_facts,
+    const std::string& memory_profile_prompt
+) {
+    TurnEnvelope env;
+    env.relevant_facts = relevant_facts;
+    return ExecuteCloudTurnAsync(query, system_prompt, history, env, memory_profile_prompt);
+}
+
+bool CloudBridge::ExecuteCloudTurnAsync(
+    const std::string& query,
+    const std::string& static_system_prompt,
+    const std::vector<audio_agent::DialogueTurn>& history,
+    const TurnEnvelope& envelope,
     const std::string& memory_profile_prompt
 ) {
     if (!http_ || !pipeline_) return false;
@@ -115,7 +167,8 @@ bool CloudBridge::ExecuteCloudTurnAsync(
     // 启动 core 流水线慢环时钟与看门狗
     pipeline_->StartCloudTurn(query);
 
-    std::string body = BuildRequestBody(query, system_prompt, history, relevant_facts, memory_profile_prompt);
+    std::string body = BuildRequestBodyCacheFriendly(
+        query, static_system_prompt, history, envelope, memory_profile_prompt);
     std::string url = config_.endpoint_url;
     std::string headers = config_.auth_token.empty() ? "{}" : 
         "{\"Authorization\": \"Bearer " + config_.auth_token + "\"}";

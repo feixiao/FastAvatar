@@ -22,6 +22,20 @@ struct CloudBridgeConfig {
 };
 
 /**
+ * @brief Layer 3 瞬态轮次信封 (Ephemeral Turn Envelope)
+ * 仅附着在当前轮次最后一条 user 消息前，绝不进入 System Prefix 或 L1 历史，
+ * 以确保 Layer 0/1/2 在多轮对话中保持字节级稳定、最大化命中 Prompt Cache。
+ */
+struct TurnEnvelope {
+    std::string exact_time_str;                  ///< 当前精确时间，如 "2026-11-27 13:55"
+    std::vector<std::string> relevant_facts;     ///< 本轮召回的证据记忆/事实
+    std::string volatile_affect_note;            ///< 本轮感知到的用户情绪状态
+    std::string dynamic_skill_snippet;           ///< 本轮命中的动态技能片段
+    std::vector<std::string> delivered_tools;    ///< 后台异步工具刚送达、尚未转述的结果
+    std::string reflection_hint;                 ///< 后台反思层留下的策略提示
+};
+
+/**
  * @brief 云端多轮认知流桥接器 (CloudBridge)
  * 
  * 核心机制：
@@ -67,6 +81,17 @@ public:
     );
 
     /**
+     * @brief Cache-first 云端多轮流式对话：静态前缀入 system，易变上下文入 TurnEnvelope
+     */
+    bool ExecuteCloudTurnAsync(
+        const std::string& query,
+        const std::string& static_system_prompt,
+        const std::vector<audio_agent::DialogueTurn>& history,
+        const TurnEnvelope& envelope,
+        const std::string& memory_profile_prompt = ""
+    );
+
+    /**
      * @brief 用户插话打断时调用：瞬间中断云端连接并重置 chunker
      */
     void Abort();
@@ -81,6 +106,19 @@ public:
         const std::vector<std::string>& relevant_facts,
         const std::string& memory_profile_prompt
     ) const;
+
+    /**
+     * @brief Prompt Cache 友好的四层组装：Layer 0/1 固定在 system，Layer 2 为 history，Layer 3 为末尾瞬态信封
+     */
+    std::string BuildRequestBodyCacheFriendly(
+        const std::string& query,
+        const std::string& static_system_prompt,
+        const std::vector<audio_agent::DialogueTurn>& history,
+        const TurnEnvelope& envelope,
+        const std::string& memory_profile_prompt = ""
+    ) const;
+
+    static std::string FormatTurnEnvelope(const TurnEnvelope& envelope);
 
     bool IsActive() const {
         return is_active_.load(std::memory_order_acquire);

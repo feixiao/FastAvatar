@@ -95,6 +95,20 @@ std::vector<std::pair<std::string, std::string>> MemoryExtractor::ExtractHeurist
     return facts;
 }
 
+std::vector<EvidenceItem> MemoryExtractor::ExtractHeuristicEvidences(const std::string& query) {
+    std::vector<EvidenceItem> out;
+    auto facts = ExtractHeuristicFacts(query);
+    for (const auto& kv : facts) {
+        EvidenceItem ev;
+        ev.claim = kv.second;
+        // 抽取严格来自 query 的原话切片（校验通过才入库）
+        ev.raw_quote = query;
+        ev.tags.push_back(kv.first);
+        out.push_back(std::move(ev));
+    }
+    return out;
+}
+
 void MemoryExtractor::RequestSave() {
     {
         std::lock_guard<std::mutex> lock(queue_mtx_);
@@ -122,17 +136,64 @@ void MemoryExtractor::WorkerLoop() {
 
         bool updated = false;
         if (has_turn) {
-            // 仅在对话未被打断，或打断前已形成有效用户意图时抽取
-            for (const auto& item : ExtractHeuristicFacts(turn.user_query)) {
-                if (store_) {
-                    store_->AddFact(item.second);
-                    updated = true;
+            EvidenceExtractorFunc custom_fn;
+            {
+                std::lock_guard<std::mutex> lock(queue_mtx_);
+                custom_fn = custom_evidence_extractor_;
+            }
+
+            if (custom_fn) {
+                std::vector<EvidenceItem> extracted;
+                if (custom_fn(turn, extracted)) {
+                    for (auto& ev : extracted) {
+                        if (store_ && store_->AddEvidence(ev, turn.user_query)) {
+                            updated = true;
+                        }
+                    }
+                } else {
+                    // 瞬态失败：指数退避重试 (60s -> 300s -> 1200s)，最多 3 次
+                    static constexpr int64_t kBackoffMs[3] = {60000, 300000, 1200000};
+                    turn.attempts += 1;
+                    if (turn.attempts <= 3) {
+                        turn.next_retry_at_ms = GetCurrentTimeMs() + kBackoffMs[turn.attempts - 1];
+                        std::lock_guard<std::mutex> lock(queue_mtx_);
+                        retry_queue_.push_back(std::move(turn));
+                    } else {
+                        failed_jobs_.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
-                if (on_fact_extracted_) {
-                    audio_agent::MemoryFact mf;
-                    mf.fact_text = item.second;
-                    mf.created_at_ms = GetCurrentTimeMs();
-                    on_fact_extracted_(mf);
+            } else {
+                // 内置启发式抽取：同时写入兼容 Fact 与无摘要 Evidence
+                for (const auto& item : ExtractHeuristicFacts(turn.user_query)) {
+                    if (store_) {
+                        store_->AddFact(item.second);
+                        EvidenceItem ev;
+                        ev.claim = item.second;
+                        ev.raw_quote = turn.user_query;
+                        ev.tags.push_back(item.first);
+                        store_->AddEvidence(std::move(ev), turn.user_query);
+                        updated = true;
+                    }
+                    if (on_fact_extracted_) {
+                        audio_agent::MemoryFact mf;
+                        mf.fact_text = item.second;
+                        mf.created_at_ms = GetCurrentTimeMs();
+                        on_fact_extracted_(mf);
+                    }
+                }
+            }
+        }
+
+        // 检查到期重试任务
+        {
+            int64_t now_ms = GetCurrentTimeMs();
+            std::lock_guard<std::mutex> lock(queue_mtx_);
+            for (auto it = retry_queue_.begin(); it != retry_queue_.end();) {
+                if (it->next_retry_at_ms <= now_ms) {
+                    queue_.push(std::move(*it));
+                    it = retry_queue_.erase(it);
+                } else {
+                    ++it;
                 }
             }
         }

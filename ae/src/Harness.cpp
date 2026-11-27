@@ -99,6 +99,10 @@ bool Harness::Init(const HarnessConfig& config) {
         }
     );
 
+    // 初始化先说后做后台书吏 (PostSpeechClerk) 与后台反思层 (ReflectionWorker)
+    post_speech_clerk_ = std::make_shared<PostSpeechClerk>();
+    reflection_worker_ = std::make_shared<ReflectionWorker>();
+
     // 8. 初始化角色灵魂注册中枢并扫描加载角色包
     character_registry_ = std::make_shared<CharacterRegistry>(fs_);
     if (!config_.characters_dir.empty()) {
@@ -120,6 +124,10 @@ bool Harness::Init(const HarnessConfig& config) {
         // 自动入队触发异步记忆提取
         if (memory_extractor_) {
             memory_extractor_->EnqueueTurn(user_query, assistant_response, was_interrupted);
+        }
+        // 自动入队先说后做后台书吏（被打断轮次会在内部被跳过）
+        if (post_speech_clerk_) {
+            post_speech_clerk_->EnqueueTurn(ClerkTurnInput{"", user_query, assistant_response, was_interrupted, false});
         }
         if (user_on_turn_completed) {
             user_on_turn_completed(user_query, assistant_response, was_interrupted);
@@ -161,6 +169,9 @@ bool Harness::Start() {
     if (evolution_worker_) {
         evolution_worker_->Start();
     }
+    if (post_speech_clerk_) {
+        post_speech_clerk_->Start();
+    }
 
     if (pipeline_) {
         return pipeline_->Start();
@@ -178,6 +189,9 @@ void Harness::Stop() {
     }
     if (evolution_worker_) {
         evolution_worker_->Stop();
+    }
+    if (post_speech_clerk_) {
+        post_speech_clerk_->Stop();
     }
 
     if (pipeline_) {
@@ -253,6 +267,94 @@ std::string Harness::AssembleCombinedPrompt(const std::string& query, bool is_ed
     return prompt;
 }
 
+std::string Harness::AssembleStaticSystemPrompt(bool is_edge_slm) const {
+    if (!pipeline_) return "";
+
+    auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+    std::string char_id = active_slot.id;
+    std::string prompt;
+
+    // Layer 0: 宿主灵魂 + 静态技能目录（不含每轮动态召回与分钟级时间）
+    if (character_registry_ && character_registry_->HasCharacter(char_id)) {
+        prompt = character_registry_->AssembleCharacterPrompt(char_id, "", is_edge_slm);
+    } else if (skill_registry_ && skill_registry_->HasSkill(char_id)) {
+        prompt = skill_registry_->AssembleSkillPrompt(char_id, "", is_edge_slm ? 200 : 1500, is_edge_slm);
+    } else {
+        prompt = pipeline_->GetMemory().GetSystemPrompt();
+        if (prompt.empty()) {
+            prompt = active_slot.system_prompt;
+        }
+    }
+
+    if (skill_registry_ && !is_edge_slm) {
+        std::string catalog = skill_registry_->GetCompactCatalogPrompt();
+        if (!catalog.empty()) {
+            prompt += "\n\n" + catalog;
+        }
+    }
+
+    // Layer 1: 稳定情感心智画像
+    if (memory_store_) {
+        std::string aff_prompt = memory_store_->FormatAffectivePrompt();
+        if (!aff_prompt.empty()) {
+            prompt += aff_prompt;
+        }
+    }
+
+    return prompt;
+}
+
+TurnEnvelope Harness::BuildTurnEnvelope(const std::string& query) const {
+    TurnEnvelope env;
+    if (!pipeline_) return env;
+
+    // 1. 证据记忆与 L3 事实合并召回
+    if (memory_store_) {
+        auto evidences = memory_store_->RetrieveRelevantEvidence(query, 3);
+        for (const auto& ev : evidences) {
+            env.relevant_facts.push_back(ev.claim + "（原话：「" + ev.raw_quote + "」）");
+        }
+    }
+    for (const auto& fact : pipeline_->GetMemory().RetrieveRelevantFacts(query, 3)) {
+        env.relevant_facts.push_back(fact);
+    }
+
+    // 2. 本轮易变情绪状态
+    audio_agent::AffectiveState current_affect = pipeline_->GetLastAffectiveState();
+    if (current_affect.mood != audio_agent::MoodTag::NEUTRAL) {
+        env.volatile_affect_note = "【当前感知到的用户情绪状态】: " +
+            std::string(audio_agent::MoodTagToString(current_affect.mood)) +
+            " (唤醒度: " + std::to_string(current_affect.arousal).substr(0, 4) +
+            ", 效价: " + std::to_string(current_affect.valence).substr(0, 5) + ")";
+    }
+
+    // 3. 动态技能片段
+    auto active_slot = pipeline_->GetPersonaManager().GetActiveSlot();
+    if (skill_registry_) {
+        std::string matched_skill = skill_registry_->MatchTriggerWithMood(query, current_affect);
+        if (!matched_skill.empty() && matched_skill != active_slot.id) {
+            std::string snippet = skill_registry_->ExtractSkillAdvice(matched_skill, query, 1200, false);
+            if (!snippet.empty()) {
+                env.dynamic_skill_snippet = "【外部领域技能知识库参考 (" + matched_skill + ")】:\n" + snippet;
+            }
+        }
+    }
+
+    // 4. 后台异步工具刚送达、尚未转述的结果
+    if (post_speech_clerk_) {
+        for (const auto& d : post_speech_clerk_->GetPendingDeliveries()) {
+            env.delivered_tools.push_back("[" + d.tool_name + "] " + d.result);
+        }
+    }
+
+    // 5. 后台反思层留下的策略提示
+    if (reflection_worker_) {
+        env.reflection_hint = reflection_worker_->ConsumePendingHint();
+    }
+
+    return env;
+}
+
 void Harness::SubmitQuery(const std::string& query) {
     if (query.empty() || !pipeline_) return;
 
@@ -294,16 +396,14 @@ void Harness::SubmitQuery(const std::string& query) {
         return;
     }
 
-    // 3. 命中云端大模型慢环 (携带完整多轮对话历史与相关事实)
+    // 3. 命中云端大模型慢环 (Prompt Cache 友好四层组装：静态前缀入 system，易变上下文入 TurnEnvelope)
     if (decision.route == ExecutionRoute::CLOUD_GATEWAY) {
         auto history = pipeline_->GetActiveTurns();
-        auto relevant_facts = pipeline_->GetMemory().RetrieveRelevantFacts(query, 3);
         std::string profile_prompt = memory_store_ ? memory_store_->FormatMemoryPrompt() : "";
+        std::string static_sys_prompt = AssembleStaticSystemPrompt(/*is_edge_slm=*/false);
+        TurnEnvelope env = BuildTurnEnvelope(query);
 
-        // 动态装配宿主灵魂与外挂技能复合 Prompt
-        std::string sys_prompt = AssembleCombinedPrompt(query, /*is_edge_slm=*/false);
-
-        cloud_bridge_->ExecuteCloudTurnAsync(query, sys_prompt, history, relevant_facts, profile_prompt);
+        cloud_bridge_->ExecuteCloudTurnAsync(query, static_sys_prompt, history, env, profile_prompt);
         return;
     }
 

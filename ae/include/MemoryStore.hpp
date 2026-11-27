@@ -31,6 +31,19 @@ struct EpisodeItem {
 };
 
 /**
+ * @brief 无摘要证据记忆条目 (Candidate F: 事实 + 原话引用 + 可选向量侧车索引)
+ */
+struct EvidenceItem {
+    std::string id;
+    std::string turn_id;
+    std::string claim;               ///< 结构化事实陈述
+    std::string raw_quote;           ///< 用户原话逐字切片 (入库强校验)
+    std::vector<std::string> tags;
+    int64_t created_at_ms{0};
+    int32_t vector_index{-1};        ///< 指向 .vectors.f32 侧车的行号，-1 表示无向量
+};
+
+/**
  * @brief 第四层：情感心智模型画像 (Affective User Profile - 对齐 Honcho)
  */
 struct AffectiveProfile {
@@ -76,6 +89,17 @@ public:
     void AddEpisode(const std::string& summary, const std::vector<std::string>& tags = {});
     std::vector<EpisodeItem> GetRecentEpisodes(size_t limit = 10) const;
 
+    // 无摘要证据记忆 (Candidate F: 原话强校验 + BM25/向量混合召回)
+    static bool VerifyRawQuote(const std::string& source_text, const std::string& raw_quote);
+    bool AddEvidence(EvidenceItem item, const std::string& source_text, const std::vector<float>& embedding = {});
+    std::vector<EvidenceItem> GetAllEvidences() const;
+    std::vector<EvidenceItem> RetrieveRelevantEvidence(
+        const std::string& query,
+        size_t top_k = 3,
+        const std::vector<float>& query_embedding = {}
+    ) const;
+    size_t GetVectorDims() const;
+
     // 情感心智画像 (Affective Profile - Honcho Layer)
     AffectiveProfile GetAffectiveProfile() const;
     void SetAffectiveProfile(const AffectiveProfile& profile);
@@ -106,6 +130,9 @@ private:
     std::vector<audio_agent::MemoryFact> facts_;
     std::vector<ProfileItem> profiles_;
     std::vector<EpisodeItem> episodes_;
+    std::vector<EvidenceItem> evidences_;
+    size_t vector_dims_{0};
+    std::vector<float> vector_blob_; ///< 扁平化 float32 向量侧车缓冲区
 
     std::function<void()> on_changed_;
 

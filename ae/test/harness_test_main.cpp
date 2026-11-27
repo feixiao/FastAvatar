@@ -18,6 +18,8 @@
 #include "CharacterRegistry.hpp"
 #include "EmotionPerceptor.hpp"
 #include "EvolutionWorker.hpp"
+#include "PostSpeechClerk.hpp"
+#include "ReflectionWorker.hpp"
 #include "harness_c_api.h"
 #include "platform/PosixFileSystem.hpp"
 #include "platform/MockHttpClient.hpp"
@@ -991,6 +993,182 @@ void TestPosixHttpClientAndHttpLlmEngine() {
     std::cout << "[PASS] PosixHttpClient & HttpLlmEngine passed." << std::endl;
 }
 
+// ----------------------------------------------------------------------------
+// Test 14: Prompt Cache Friendly Assembly (4-Layer Separation)
+// ----------------------------------------------------------------------------
+void TestPromptCacheFriendlyAssembly() {
+    std::cout << "=== Running Test: Prompt Cache Friendly 4-Layer Assembly ===" << std::endl;
+
+    auto mock_http = std::make_shared<MockHttpClient>();
+    CloudBridge bridge(mock_http, nullptr, CloudBridgeConfig{});
+
+    std::string static_sys = "你是伴侣小炽，说话简短自然。";
+    std::string profile = "【用户画像】: 叫张三";
+    std::vector<audio_agent::DialogueTurn> history = {
+        {"你好", "嗨！今天怎么样？", false, 1000}
+    };
+
+    TurnEnvelope env1;
+    env1.exact_time_str = "2026-11-27 13:55";
+    env1.relevant_facts = {"用户喝美式不加糖（原话：「我每天喝美式不加糖」）"};
+    env1.reflection_hint = "用户今天有点累，语气更温柔些";
+
+    TurnEnvelope env2;
+    env2.exact_time_str = "2026-11-27 14:02";
+    env2.relevant_facts = {"明天去杭州（原话：「明天要坐高铁去杭州」）"};
+    env2.delivered_tools = {"[weather] 杭州明天小雨 16℃"};
+
+    std::string body1 = bridge.BuildRequestBodyCacheFriendly("帮我点杯咖啡", static_sys, history, env1, profile);
+    std::string body2 = bridge.BuildRequestBodyCacheFriendly("明天杭州天气呢", static_sys, history, env2, profile);
+
+    // 验证 system message 字节级完全一致（不包含每轮易变事实/时间/提示）
+    auto extract_sys = [](const std::string& body) {
+        size_t p1 = body.find("{\"role\": \"system\"");
+        size_t p2 = body.find("}", p1);
+        return body.substr(p1, p2 - p1 + 1);
+    };
+    ASSERT_EQ(extract_sys(body1), extract_sys(body2));
+    ASSERT_TRUE(extract_sys(body1).find("13:55") == std::string::npos);
+    ASSERT_TRUE(extract_sys(body1).find("喝美式不加糖") == std::string::npos);
+
+    // 验证瞬态信封只出现在最后的 user 消息中
+    ASSERT_TRUE(body1.find("<turn_context>") != std::string::npos);
+    ASSERT_TRUE(body1.find("喝美式不加糖") != std::string::npos);
+    ASSERT_TRUE(body2.find("[weather] 杭州明天小雨 16℃") != std::string::npos);
+
+    std::cout << "[PASS] Prompt Cache Friendly 4-Layer Assembly passed." << std::endl;
+}
+
+// ----------------------------------------------------------------------------
+// Test 15: Evidence Memory (Raw Quote Check + .f32 Sidecar + Hybrid Retrieval)
+// ----------------------------------------------------------------------------
+void TestEvidenceMemoryAndSidecar() {
+    std::cout << "=== Running Test: Evidence Memory & .f32 Vector Sidecar ===" << std::endl;
+
+    std::string test_dir = GetTempTestDir();
+    auto posix_fs = std::make_shared<PosixFileSystem>(test_dir);
+    std::string mem_file = "evidence_memory.json";
+
+    {
+        MemoryStore store(posix_fs, mem_file);
+
+        // 1. 幻觉原话应被拒收
+        EvidenceItem bad_ev;
+        bad_ev.claim = "用户喜欢吃榴莲";
+        bad_ev.raw_quote = "我超爱吃榴莲";
+        ASSERT_FALSE(store.AddEvidence(bad_ev, "我每天早上喝美式咖啡，不加糖。"));
+        ASSERT_EQ(store.GetAllEvidences().size(), 0);
+
+        // 2. 真实原话（含标点差异）应通过校验并写入 .f32 向量侧车
+        EvidenceItem ev1;
+        ev1.claim = "用户喝美式咖啡不加糖";
+        ev1.raw_quote = "每天早上喝美式咖啡不加糖";
+        ev1.tags = {"drink", "coffee"};
+        ASSERT_TRUE(store.AddEvidence(ev1, "我每天早上喝美式咖啡，不加糖。", {1.0f, 0.0f, 0.0f}));
+
+        EvidenceItem ev2;
+        ev2.claim = "用户明天坐高铁去杭州";
+        ev2.raw_quote = "明天要坐高铁去杭州出差";
+        ev2.tags = {"travel", "hangzhou"};
+        ASSERT_TRUE(store.AddEvidence(ev2, "对了，明天要坐高铁去杭州出差。", {0.0f, 1.0f, 0.0f}));
+
+        ASSERT_EQ(store.GetAllEvidences().size(), 2);
+        ASSERT_EQ(store.GetVectorDims(), 3);
+        ASSERT_TRUE(store.Save());
+        ASSERT_TRUE(posix_fs->FileExists(test_dir + "/" + mem_file + ".vectors.f32"));
+    }
+
+    // 重新加载并验证混合召回
+    {
+        MemoryStore reloaded(posix_fs, mem_file);
+        ASSERT_TRUE(reloaded.Load());
+        ASSERT_EQ(reloaded.GetAllEvidences().size(), 2);
+        ASSERT_EQ(reloaded.GetVectorDims(), 3);
+
+        // 向量指向 ev2 (杭州)
+        auto res = reloaded.RetrieveRelevantEvidence("出差", 1, {0.0f, 1.0f, 0.0f});
+        ASSERT_EQ(res.size(), 1);
+        ASSERT_EQ(res[0].claim, "用户明天坐高铁去杭州");
+
+        // 纯 BM25 降级召回 ev1 (咖啡)
+        auto res_bm25 = reloaded.RetrieveRelevantEvidence("美式咖啡", 1);
+        ASSERT_EQ(res_bm25.size(), 1);
+        ASSERT_EQ(res_bm25[0].claim, "用户喝美式咖啡不加糖");
+    }
+
+    std::cout << "[PASS] Evidence Memory & .f32 Vector Sidecar passed." << std::endl;
+}
+
+// ----------------------------------------------------------------------------
+// Test 16: PostSpeechClerk (Quote Check + Policy) & ReflectionWorker (SpeechDone)
+// ----------------------------------------------------------------------------
+void TestPostSpeechClerkAndReflection() {
+    std::cout << "=== Running Test: PostSpeechClerk & ReflectionWorker ===" << std::endl;
+
+    PostSpeechClerk clerk;
+    clerk.RegisterTool("query_weather", ToolPolicy::AUTO, [](const std::string& args) {
+        return "杭州明天小雨 16℃ (" + args + ")";
+    });
+    clerk.RegisterTool("send_email", ToolPolicy::CONFIRM, [](const std::string& args) {
+        return "邮件已发送: " + args;
+    });
+
+    clerk.SetExtractor([](const std::string& /*uq*/, const std::string& /*ar*/) {
+        return std::vector<ToolCallRequest>{
+            {"query_weather", "{\"city\":\"杭州\"}", "帮我查下明天杭州天气"},
+            {"send_email", "{\"to\":\"boss\"}", "帮我给老板发个请假邮件"} // 伪造原话，应被拦截
+        };
+    });
+
+    // 1. 被打断或主动轮次应被忽略
+    ASSERT_EQ(clerk.ProcessTurnSync({"t0", "帮我查下明天杭州天气", "好的", true, false}), 0);
+    ASSERT_EQ(clerk.ProcessTurnSync({"t1", "帮我查下明天杭州天气", "好的", false, true}), 0);
+
+    // 2. 正常轮次：weather 通过原话校验执行，伪造的 send_email 被拦截
+    size_t accepted = clerk.ProcessTurnSync({"t2", "帮我查下明天杭州天气", "好呀，我帮你查一下", false, false});
+    ASSERT_EQ(accepted, 1);
+    ASSERT_EQ(clerk.GetRejectedQuoteCount(), 1);
+
+    auto pending = clerk.GetPendingDeliveries();
+    ASSERT_EQ(pending.size(), 1);
+    ASSERT_EQ(pending[0].tool_name, "query_weather");
+    ASSERT_TRUE(pending[0].result.find("杭州明天小雨") != std::string::npos);
+
+    // 模拟 Barge-in 打断未传达 -> 仍在 pending 中；直到 MarkDelivered 才清除
+    ASSERT_EQ(clerk.GetPendingDeliveries().size(), 1);
+    clerk.MarkDelivered(pending[0].job_id);
+    ASSERT_EQ(clerk.GetPendingDeliveries().size(), 0);
+
+    // 3. ReflectionWorker 严格锚定 SpeechDone
+    ReflectionWorker reflection;
+    reflection.SetCustomThresholdMs(30000);
+    std::string spoken;
+    reflection.SetProactiveSpeakCallback([&](const std::string& text) { spoken = text; });
+    reflection.SetEvaluator([](int64_t elapsed) {
+        if (elapsed >= 30000) {
+            return ReflectionDecision{ReflectionAction::SPEAK, "好久没说话啦，在忙什么呢？"};
+        }
+        return ReflectionDecision{ReflectionAction::SILENT, ""};
+    });
+
+    reflection.OnSpeechDone(100000);
+    // 未超时不触发
+    ASSERT_EQ(static_cast<int>(reflection.PollSilence(120000).action), static_cast<int>(ReflectionAction::SILENT));
+    ASSERT_TRUE(spoken.empty());
+
+    // 用户开嗓重置计时器
+    reflection.OnUserSpeechStart();
+    ASSERT_EQ(static_cast<int>(reflection.PollSilence(150000).action), static_cast<int>(ReflectionAction::SILENT));
+
+    // 重新 SpeechDone 并超时 -> 触发主动关怀
+    reflection.OnSpeechDone(200000);
+    auto dec = reflection.PollSilence(235000);
+    ASSERT_EQ(static_cast<int>(dec.action), static_cast<int>(ReflectionAction::SPEAK));
+    ASSERT_EQ(spoken, "好久没说话啦，在忙什么呢？");
+
+    std::cout << "[PASS] PostSpeechClerk & ReflectionWorker passed." << std::endl;
+}
+
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
@@ -1009,6 +1187,9 @@ void RunHarnessTestSuites() {
     TestSkillDynamicPatchAndCuratorRollback();
     TestHonchoAffectiveProfileAndEvolutionWorker();
     TestPosixHttpClientAndHttpLlmEngine();
+    TestPromptCacheFriendlyAssembly();
+    TestEvidenceMemoryAndSidecar();
+    TestPostSpeechClerkAndReflection();
 
-    std::cout << "\nALL 13 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 16 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

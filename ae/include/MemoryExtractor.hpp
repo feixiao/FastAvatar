@@ -29,7 +29,11 @@ public:
         std::string user_query;
         std::string assistant_response;
         bool was_interrupted{false};
+        int attempts{0};
+        int64_t next_retry_at_ms{0};
     };
+
+    using EvidenceExtractorFunc = std::function<bool(const TurnData& turn, std::vector<EvidenceItem>& out_evidences)>;
 
     explicit MemoryExtractor(
         std::shared_ptr<MemoryStore> store,
@@ -57,6 +61,25 @@ public:
      */
     static std::vector<std::pair<std::string, std::string>> ExtractHeuristicFacts(const std::string& user_query);
 
+    /**
+     * @brief 无摘要证据抽取：同时产出结构化 claim 与严格来自 user_query 的 raw_quote
+     */
+    static std::vector<EvidenceItem> ExtractHeuristicEvidences(const std::string& user_query);
+
+    void SetCustomEvidenceExtractor(EvidenceExtractorFunc fn) {
+        std::lock_guard<std::mutex> lock(queue_mtx_);
+        custom_evidence_extractor_ = std::move(fn);
+    }
+
+    size_t GetRetryQueueSize() const {
+        std::lock_guard<std::mutex> lock(queue_mtx_);
+        return retry_queue_.size();
+    }
+
+    size_t GetFailedJobCount() const {
+        return failed_jobs_.load(std::memory_order_acquire);
+    }
+
 private:
     void WorkerLoop();
 
@@ -64,9 +87,12 @@ private:
     std::function<void(const audio_agent::MemoryFact&)> on_fact_extracted_;
 
     std::atomic<bool> is_running_{false};
-    std::mutex queue_mtx_;
+    mutable std::mutex queue_mtx_;
     std::condition_variable queue_cv_;
     std::queue<TurnData> queue_;
+    std::vector<TurnData> retry_queue_;
+    EvidenceExtractorFunc custom_evidence_extractor_;
+    std::atomic<size_t> failed_jobs_{0};
     bool save_requested_{false}; // guarded by queue_mtx_
     std::thread worker_thread_;
 };

@@ -12,6 +12,8 @@
 #include "SkillRegistry.hpp"
 #include "CharacterRegistry.hpp"
 #include "EvolutionWorker.hpp"
+#include "PostSpeechClerk.hpp"
+#include "ReflectionWorker.hpp"
 
 #include <memory>
 #include <string>
@@ -92,11 +94,23 @@ public:
     std::shared_ptr<SkillRegistry> GetSkillRegistry() const { return skill_registry_; }
     std::shared_ptr<CharacterRegistry> GetCharacterRegistry() const { return character_registry_; }
     std::shared_ptr<EvolutionWorker> GetEvolutionWorker() const { return evolution_worker_; }
+    std::shared_ptr<PostSpeechClerk> GetPostSpeechClerk() const { return post_speech_clerk_; }
+    std::shared_ptr<ReflectionWorker> GetReflectionWorker() const { return reflection_worker_; }
 
     /**
      * @brief 动态装配宿主灵魂与外挂技能复合 Prompt (Soul-as-Host, Skill-as-Plugin)
      */
     std::string AssembleCombinedPrompt(const std::string& query, bool is_edge_slm) const;
+
+    /**
+     * @brief Prompt Cache 友好的静态系统前缀 (Layer 0 + Layer 1)
+     */
+    std::string AssembleStaticSystemPrompt(bool is_edge_slm) const;
+
+    /**
+     * @brief 构建 Layer 3 瞬态轮次信封 (证据记忆、情绪状态、刚送达的工具结果、反思提示)
+     */
+    TurnEnvelope BuildTurnEnvelope(const std::string& query) const;
 
     void SetObserver(audio_agent::PipelineObserver observer);
 
@@ -114,6 +128,8 @@ private:
     std::shared_ptr<SkillRegistry> skill_registry_;
     std::shared_ptr<CharacterRegistry> character_registry_;
     std::shared_ptr<EvolutionWorker> evolution_worker_;
+    std::shared_ptr<PostSpeechClerk> post_speech_clerk_;
+    std::shared_ptr<ReflectionWorker> reflection_worker_;
 
     HarnessConfig config_;
     audio_agent::PipelineObserver observer_;
