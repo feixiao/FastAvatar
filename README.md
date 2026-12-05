@@ -1,4 +1,4 @@
-# Avatar — 端云协同全双工智能语音伴侣
+# Avatar — 端云协同可打断智能语音伴侣
 
 [![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go)](https://golang.org)
 [![Wails](https://img.shields.io/badge/Wails-v2-DF1A2A?style=flat)](https://wails.io)
@@ -6,38 +6,47 @@
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Android-green?style=flat)](#)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Avatar 是一套**端云协同、双环驱动（Dual-Loop）、全链路文本流（SSE）、端侧统一发声（Unified Edge TTS）、毫秒级可打断（Barge-in）**的跨平台智能语音伴侣系统。包含**轻量桌面端（Go + Wails + Swift 原生 ASR，Mac 优先）**、**移动端（Pixel 原生 Android）**以及**极简云端实时网关服务（Go Realtime Gateway :8088）**。
+Avatar 是一套**端云协同、双环驱动（Dual-Loop）、全链路文本流（SSE）、端侧统一发声（Unified Edge TTS）、支持说话打断（Barge-in）**的跨平台智能语音伴侣系统。包含**轻量桌面端（Go + Wails + Swift 原生 ASR，Mac 优先）**、**移动端（Pixel 原生 Android）**以及**极简云端实时网关服务（Go Realtime Gateway :8088）**。
+
+> **当前双工状态说明**：当前桌面端与 Android 默认模式均运行在**可打断半双工（Half-Duplex with Barge-in）**轮流对话模式，而非真正意义上的全双工（边说边听持续识别与双向实时语音流）。C++ `ae` 引擎底层已提供基于无锁环形缓冲与 Android Oboe 的双工采播原型（实验性 `native_c_edge` 模式），但端到端全双工能力仍在演进中。
 
 ---
 
-## 🧩 语音 AI 核心流水线与宏观大模块 (Voice AI Pipeline)
+## 🧩 语音 AI 核心流水线与交互现状 (Voice AI Pipeline)
 
-系统以全双工流式对话为核心，由标准的 **7 大语音 AI 宏观大模块** 串联构建：
+系统当前采用**支持插话打断（Barge-in）的半双工流式轮流对话**架构（桌面端播报期间暂停 ASR 送帧，依赖能量门限打断后再恢复倾听；云端通信为 HTTP POST + SSE 单向文本流），由 **7 大语音 AI 模块** 串联构建：
 
 ```mermaid
 flowchart LR
-    A["1. Audio I/O & AEC<br/>(音频采播 & 硬件回声消除)"] --> B["2. VAD<br/>(语音活动检测 / 开嗓判定)"]
-    B --> C["3. ASR<br/>(流式语音识别 / 实时转写)"]
+    A["1. Audio I/O<br/>(音频采集 & 播报)"] --> B["2. VAD<br/>(能量门限 / 开嗓判定)"]
+    B --> C["3. ASR<br/>(流式语音识别 / 轮次转写)"]
     C --> D{"4. NLU & LLM 大脑<br/>(端云双环分流中枢)"}
-    D -- "快环 (≤150ms): 记忆/人设/SLM" --> F["6. Unified Edge TTS<br/>(端侧统一神经发声)"]
+    D -- "快环 (≤150ms): 记忆/人设/SLM" --> F["6. Unified Edge TTS<br/>(端侧统一发声)"]
     D -- "慢环 (P50≤800ms): 云端认知推理" --> E["5. Sentence Splitter<br/>(流式断句微切器)"]
     E --> F
-    F --> G["扬声器硬件播报<br/>(Speaker PCM Output)"]
+    F --> G["扬声器硬件播报<br/>(Speaker Output)"]
 
-    B -. "用户插话 (开嗓打断)" .-> H["7. Barge-in Controller<br/>(全双工打断控制器)"]
-    H -- "清空待播 & 扬声器硬掐断 (≤80ms)" --> F
+    B -. "用户插话 (能量触发 / 手动打断)" .-> H["7. Barge-in Controller<br/>(可打断控制中枢)"]
+    H -- "停止当前 TTS & 清空待播" --> F
     H -- "异步终止云端推理 (CancelFunc)" --> D
 ```
 
-| 宏观大模块 | 核心职责 | 输入 / 输出 | 关键技术实现 |
+| 模块 | 核心职责 | 输入 / 输出 | 当前实际实现与双工边界 |
 | :--- | :--- | :--- | :--- |
-| **1. Audio I/O & AEC** | 麦克风采音与扬声器放音，硬件回路回声消除，防喇叭自激啸叫 | 麦克风 PCM ➔ 纯净音频帧 | macOS CoreAudio / AVAudioEngine VoiceProcessing；Android Oboe (AAudio)；C++ FullDuplexAudioIO |
-| **2. VAD (语音活动检测)** | 实时开嗓/静音检测，输出音频能量 RMS，触发打断与压音 | 纯净 PCM ➔ 开嗓/闭嗓事件 | 离线双模能量门限 + Silero VAD / Sherpa-ONNX VAD；cmd/avatar-asr 能量计算 |
-| **3. ASR (流式语音识别)** | 实时连续流式转写，输出 Partial（临时）与 Final（最终）文本 | 语音音频流 ➔ 文本流 | macOS 原生 Swift ASR (`AVAudioEngine` + `SFSpeechRecognizer`)；Android/C++ `sherpa-onnx` (Zipformer) |
-| **4. NLU & LLM 大脑** | 语义理解与意图决策；端侧极速快环（短路拦截）+ 云端深度慢环 | 转写文本 ➔ 控制指令 / Token 流 | 端侧 `FastDispatcher` / `IntentArbiter`（<1ms 意图短路）；云端 Go 实时网关 (`server/` SSE Token 流) |
-| **5. Sentence Splitter** | 流式分词切句，首句 4~6 字微切分送 TTS，后续平滑合并，降低首字延迟 | LLM Token 文本流 ➔ 标点断句块 | `internal/splitter` (SentenceSplitter)；Android `SentenceChunker`；C++ `StreamingSentenceChunker` |
-| **6. Unified Edge TTS** | 端侧统一发声底座，无论快环慢环 100% 收口端侧离线合成，根除音色割裂 | 文本句子 ➔ 播放 PCM 流 | `internal/tts` (Sherpa-ONNX 离线神经语音合成 / macOS say)；Android 原生 TTS |
-| **7. Barge-in Controller** | 全双工打断仲裁中枢，边听边说随时插话 | 开嗓信号 ➔ 打断控制信令 | 扬声器硬掐断 + 待播队列清空（≤80ms）+ 云端生成协程取消 (`/api/v1/session/interrupt`) |
+| **1. Audio I/O & AEC** | 麦克风采音与扬声器放音 | 麦克风 PCM ➔ 音频帧 | **macOS**：`cmd/avatar-asr` 启用 `AVAudioEngine` `VoiceProcessingIO`，但 TTS 由独立子进程播放，未与 `AVAudioEngine` 输出总线形成闭环回声参考；**Android/C++**：默认使用系统音频焦点控制，实验性 `ae` 模式通过 Oboe `VoiceCommunication` + `FullDuplexAudioIO` SPSC 环形缓冲实现双路采播 |
+| **2. VAD (语音活动检测)** | 实时能量检测与静音判停，播报时辅助触发打断 | PCM ➔ 开嗓/闭嗓/能量事件 | **macOS**：`cmd/avatar-asr` 基于动态噪声底噪的 RMS 能量门限（900ms 静音判停）；**C++ `ae`**：`SherpaOnnxPerceptionEngine` 当前使用局部平均绝对值能量门限（注：`docs/` 中的 Silero VAD 尚未接入） |
+| **3. ASR (流式语音识别)** | 语音转写，输出 Partial 与 Final 文本 | 语音音频流 ➔ 文本 | **macOS**：Swift `SFSpeechRecognizer`（**播报期间 `isAvatarSpeaking=true` 会跳过音频送入、暂停持续识别**，打断或播完后恢复）；**Android**：系统 `SpeechRecognizer` 或 `sherpa-onnx` Zipformer |
+| **4. NLU & LLM 大脑** | 意图短路拦截与端云双环推理 | 转写文本 ➔ 控制指令 / Token 流 | 端侧 `FastPathHandler` / `FastDispatcher` / `IntentArbiter` + 本地 SLM；云端 Go 网关 (`server/` HTTP SSE Token 流，非双向语音流) |
+| **5. Sentence Splitter** | 流式分词切句，降低首字播报延迟 | LLM Token 流 ➔ 断句文本块 | `internal/splitter` (Go)；Android `SentenceChunker`；C++ `StreamingSentenceChunker` |
+| **6. Unified Edge TTS** | 端侧统一发声底座，快慢环统一由端侧合成 | 文本句子 ➔ 语音播报 | `internal/tts` (`ResidentTinyVocaSynthesizer` / `SherpaOnnxSynthesizer` / `MacSaySynthesizer`)；Android `TinyVocaSpeechSynthesizer` / 原生 `TextToSpeech` |
+| **7. Barge-in Controller** | 半双工插话打断与生成取消 | 打断事件 ➔ 停播与取消信令 | **macOS**：播报 350ms 保护期后若 VAD 触发，调用 `pipeline.Interrupt()` 终止 TTS 进程并向云端发送 `/api/v1/session/interrupt`；**Android**：UI/焦点触发 `interrupt()`；**C++ `ae`**：`TriggerBargeIn()` 清空 `spk_ring_buffer_` 并回滚轮次上下文 |
+
+### 为什么当前还不是“真全双工”？
+1. **macOS 桌面端为门控式半双工**：`cmd/avatar-asr/main.swift` 在 `isAvatarSpeaking` 为 `true` 时直接 `return`，不会把麦克风帧继续送给 `SFSpeechRecognizer`；仅在超过较高 RMS 阈值且持续过 `app.go` 的 `350ms` 保护期后掐断 TTS 并重启下一轮识别，无法在模型说话的同时连续识别同一句完整插话，也不存在模型边听边说的语音重叠处理。
+2. **macOS 端缺乏跨进程 AEC 闭环**：TTS 通过独立进程（`say` / `tiny-voca` / `sherpa-onnx-offline-tts-play`）发声，与 `avatar-asr` 的 `AVAudioEngine` 不在同一音频图谱内，因此无法依赖硬件参考信号实现真正全双工抗回声，必须依赖 `isAvatarSpeaking` 门控与 350ms 保护窗防自激打断。
+3. **Android 默认模式为半双工轮流对话**：默认 `hybrid_cloud` 模式依赖系统 `SpeechRecognizer` 单轮识别，播报期间不持续开麦流式识别；仅实验性 `native_c_edge` 模式具备 C++ `ae` 的底层双工环形缓冲基础设施，但 `ae` 的 `SherpaOnnxPerceptionEngine` 仍以能量门限为主、Silero VAD 尚未接入，且 C ABI 默认绑定 `MockHttpClient`。
+4. **端云链路为半双工请求-响应**：客户端与 `server/` 之间采用 HTTP POST + SSE 单向文本流与独立的 `/api/v1/session/interrupt` 中断接口，并非 WebSocket / gRPC 全双工双向流。
+
 ---
 
 ## 🌟 核心特性
@@ -48,19 +57,19 @@ flowchart LR
   - **云端深度慢环（P50 ≤ 800ms）**：基于 Go 实时网关，支持流式 SSE 极速吐字、多轮深度推理与首句微切（4~6 字）。
 - 🎙️ **端侧统一语音合成 (Unified Edge TTS · 零音色割裂)**：
   - 无论是端侧快环 A 还是云端慢环 B，最终文字全部汇入**端侧同一个高质量离线 TTS 引擎发声**，彻底根除“本地机械音 vs 云端真人音”的人格割裂，音色与语速 100% 绝对一致。
-- ⚡️ **毫秒级全双工打断 (Barge-in ≤ 80ms)**：
-  - 用户开嗓瞬间在端侧清空待播切句并掐断扬声器，同时向云端下发中断信令立即强杀大模型生成协程（CancelFunc）。
+- ⚡️ **可打断半双工对话 (Half-Duplex with Barge-in)**：
+  - 播报期间可通过语音能量阈值（macOS 350ms 保护窗后触发）或手动操作触发 `Interrupt()`，在端侧中止 TTS 播放并清空待播切句，同时向云端下发中断信令取消当前 LLM 生成协程（CancelFunc），随后切回倾听态。
 - 🛡️ **严格隐私合规与防破产护栏 (Zero-Retention & Quota Guardrails)**：
   - 原始音频流绝对不出端，未经用户显式授权严禁文本上云；云端零留存，严禁在服务端持久化任何用户转写内容。
   - 意图层零延迟危机安全熔断（$\le 10\mu s$），网关防刷配额限制与全局 Token 账单告警，杜绝天价调用。
 - 📊 **工业级 AI 能力评估体系 (Golden Dataset & LLM-as-a-Judge Gate)**：
   - 内置 4 梯队私域黄金评测集与 5 分制口语化量规，支持 `make eval` 一键自动化跑分与 CI/CD 发版门禁。
 - 🖥️ **跨平台原生体验 (macOS 优先)**：
-  - **macOS**：无 Python 依赖纯 Go 单二进制，常驻内存仅 ~25-35MB，极简透明悬浮胶囊，支持硬件级回声消除（AEC）与动态声波呼吸。
-  - **Android**：针对 Google Pixel 10 定制的 Material 3 + 11 状态严密状态机前台服务。
+  - **macOS**：Go + Wails 轻量悬浮胶囊与桌宠，常驻内存约 25–35MB（搭配本地编译的 `avatar-asr` 与原生 TTS）；`AVAudioEngine` 开启 `VoiceProcessingIO`，播报期间通过能量门限与 350ms 保护窗实现可打断半双工对聊。
+  - **Android**：针对 Google Pixel 10 定制的 Material 3 + 11 状态严密状态机前台服务（支持标准半双工 `hybrid_cloud` 与实验性 C++ `native_c_edge` 双模式）。
 
 > 📖 **关于完整的架构拓扑与协议细节，请查阅 [系统工程架构设计文档 (docs/architecture.md)](docs/architecture.md)。**  
-> 🐋 **关于桌面宠物互动、干饭彩蛋与全双工可打断对聊，请查阅 [Desktop Pet 桌面宠物与语音互动指南 (docs/desktop-pet.md)](docs/desktop-pet.md)。**
+> 🐋 **关于桌面宠物互动、干饭彩蛋与可打断语音对聊，请查阅 [Desktop Pet 桌面宠物与语音互动指南 (docs/desktop-pet.md)](docs/desktop-pet.md)。**
 
 ---
 
@@ -215,7 +224,7 @@ make eval
 所有底层技术设计、协议定义与工程规范请查阅 `docs/` 目录：
 - 🌟 **[系统工程架构文档 (System Architecture)](docs/architecture.md)**：双环架构、客户端分层、云端基础设施、时序图、状态机、REST API 契约与安全机制。
 - 📘 **[01 通用 Agent 端云协同 Harness 架构与技术实现白皮书](docs/ai-agent-harness-architecture.md)**：智能座舱与通用 Agent Runtime 线束体系、车规安全互锁、双环协同设计。
-- ⚡️ **[02 个人语音助手 Harness 与跨端端云架构设计规范](docs/personal-voice-agent-harness-spec.md)**：全双工流式状态机、单通道 gRPC 双向流架构、双级打断仲裁、三层闲时整固与移动端 ADPF 温控。
+- ⚡️ **[02 个人语音助手 Harness 与跨端端云架构设计规范](docs/personal-voice-agent-harness-spec.md)**：目标架构规范，包含全双工流式状态机、单通道 gRPC 双向流架构、双级打断仲裁、三层闲时整固与移动端 ADPF 温控设计。
 - 📱 **[03 端侧系统架构与组件技术说明规范 (Edge Architecture Specification)](docs/edge-client-architecture.md)**：以 Android / Pixel 10 & AAOS 为例，详细拆解 UI、前台常驻保活、声学 AEC、C-ABI 意图短路、JNI、C++17 原生 Harness、端侧神经推理与统一 TTS 等 11 大组成部分。
 - 🧬 **[04 ae 自进化技能与多模态流式情绪感知架构设计规范 (ae/docs/self-evolving-emotion-architecture.md)](ae/docs/self-evolving-emotion-architecture.md)**：ae 引擎对齐 Hermes Agent 核心机制（渐进式披露、三振出局回滚快照、SOUL/USER/MEMORY/SKILL 四位一体心智模型）与 $<1.5\text{ms}$ 零显存流式声学韵律情绪感知技术规范。
 - 🧭 **[05 ae Harness 架构设计 (ae/docs/harness-architecture.md)](ae/docs/harness-architecture.md)**：以源码为准的 Harness 组件所有权、线程模型、生命周期不变量、7 路请求路由、持久化语义、失败处理、C ABI 契约与已知缺陷清单。
