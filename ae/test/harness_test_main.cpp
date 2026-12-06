@@ -8,6 +8,13 @@
 #include <thread>
 #include <chrono>
 
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include "Harness.hpp"
 #include "MemoryStore.hpp"
 #include "ExplicitMemoryHandler.hpp"
@@ -25,6 +32,7 @@
 #include "platform/MockHttpClient.hpp"
 #include "platform/PosixHttpClient.hpp"
 #include "HttpLlmEngine.hpp"
+#include "ae.h"
 
 namespace fs = std::filesystem;
 using namespace avatar_harness;
@@ -1169,6 +1177,259 @@ void TestPostSpeechClerkAndReflection() {
     std::cout << "[PASS] PostSpeechClerk & ReflectionWorker passed." << std::endl;
 }
 
+void TestPosixHttpSseAbortEdgeCacheAndCApi() {
+    std::cout << "=== Running Test: PosixHttpClient SSE Abort, EDGE_SLM Cache Prefix, RollbackTokens & C ABI ===" << std::endl;
+
+    // 1. Real loopback TCP SSE: header + body coalesced in a single write()
+    {
+        int srv = socket(AF_INET, SOCK_STREAM, 0);
+        ASSERT_TRUE(srv >= 0);
+        int reuse = 1;
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        ASSERT_TRUE(bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        ASSERT_TRUE(listen(srv, 1) == 0);
+        socklen_t alen = sizeof(addr);
+        ASSERT_TRUE(getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &alen) == 0);
+        int port = ntohs(addr.sin_port);
+
+        std::thread server_thread([srv]() {
+            int cli = accept(srv, nullptr, nullptr);
+            if (cli >= 0) {
+                char reqbuf[1024];
+                (void)recv(cli, reqbuf, sizeof(reqbuf), 0);
+                const std::string resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/event-stream\r\n"
+                    "Connection: close\r\n\r\n"
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n"
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n"
+                    "data: [DONE]\n\n";
+                (void)send(cli, resp.data(), resp.size(), 0);
+                close(cli);
+            }
+            close(srv);
+        });
+
+        PosixHttpClient http(3000);
+        std::string collected;
+        int done_count = 0;
+        int err_count = 0;
+        bool ok = http.StreamSSE(
+            "http://127.0.0.1:" + std::to_string(port) + "/v1/chat/completions",
+            "{}",
+            "{\"stream\":true}",
+            [&](const std::string& tok) { collected += tok; },
+            [&]() { done_count++; },
+            [&](const std::string&) { err_count++; }
+        );
+        server_thread.join();
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(collected, "你好世界");
+        ASSERT_EQ(done_count, 1);
+        ASSERT_EQ(err_count, 0);
+    }
+
+    // 2. Real loopback TCP SSE: stalled stream aborted mid-flight via AbortStream()
+    {
+        int srv = socket(AF_INET, SOCK_STREAM, 0);
+        ASSERT_TRUE(srv >= 0);
+        int reuse = 1;
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        ASSERT_TRUE(bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        ASSERT_TRUE(listen(srv, 1) == 0);
+        socklen_t alen = sizeof(addr);
+        ASSERT_TRUE(getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &alen) == 0);
+        int port = ntohs(addr.sin_port);
+
+        std::atomic<bool> stop_server{false};
+        std::thread server_thread([srv, &stop_server]() {
+            int cli = accept(srv, nullptr, nullptr);
+            if (cli >= 0) {
+                char reqbuf[1024];
+                (void)recv(cli, reqbuf, sizeof(reqbuf), 0);
+                const std::string resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/event-stream\r\n\r\n"
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"正在\"}}]}\n\n";
+                (void)send(cli, resp.data(), resp.size(), 0);
+                for (int i = 0; i < 100 && !stop_server.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                close(cli);
+            }
+            close(srv);
+        });
+
+        PosixHttpClient http(5000);
+        std::atomic<bool> got_first{false};
+        std::atomic<int> done_count{0};
+        std::atomic<bool> stream_ok{true};
+        auto t0 = std::chrono::steady_clock::now();
+
+        std::thread client_thread([&]() {
+            stream_ok.store(http.StreamSSE(
+                "http://127.0.0.1:" + std::to_string(port) + "/v1/chat/completions",
+                "{}",
+                "{\"stream\":true}",
+                [&](const std::string& tok) {
+                    if (tok == "正在") got_first.store(true);
+                },
+                [&]() { done_count.fetch_add(1); },
+                [&](const std::string&) {}
+            ));
+        });
+
+        for (int i = 0; i < 100 && !got_first.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_TRUE(got_first.load());
+        auto abort_t0 = std::chrono::steady_clock::now();
+        http.AbortStream();
+        client_thread.join();
+        double abort_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - abort_t0).count();
+        (void)t0;
+        stop_server.store(true);
+        server_thread.join();
+
+        ASSERT_FALSE(stream_ok.load());
+        ASSERT_EQ(done_count.load(), 0);
+        ASSERT_TRUE(abort_ms < 400.0);
+    }
+
+    // 3. RollbackTokens UTF-8 token estimation (Chinese must not pass 3x byte count)
+    {
+        ASSERT_EQ(audio_agent::AudioAgentPipeline::EstimateTokenCount(""), 0u);
+        std::string zh = "你好世界，今天天气真不错"; // 12 CJK/punct chars = 36 UTF-8 bytes
+        ASSERT_EQ(zh.size(), 36u);
+        size_t zh_tokens = audio_agent::AudioAgentPipeline::EstimateTokenCount(zh);
+        ASSERT_EQ(zh_tokens, 12u);
+        ASSERT_TRUE(zh_tokens < zh.size());
+        ASSERT_EQ(audio_agent::AudioAgentPipeline::EstimateTokenCount("hello world"), 2u);
+        ASSERT_EQ(audio_agent::AudioAgentPipeline::EstimateTokenCount("Hello 你好"), 3u);
+    }
+
+    // 4. EDGE_SLM 4-layer Cache-Friendly prefix stability + clean L1 history
+    {
+        class CaptureLlm : public audio_agent::ILlmEngine {
+        public:
+            std::mutex mtx;
+            std::condition_variable cv;
+            std::vector<std::string> prompts;
+            size_t last_rollback_tokens{999999};
+            bool WarmupPrefix(const std::string&) override { return true; }
+            void RollbackTokens(size_t n) override { last_rollback_tokens = n; }
+            void ResponseStream(const std::string& prompt, std::ostream* out) override {
+                {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    prompts.push_back(prompt);
+                }
+                cv.notify_all();
+                if (out) {
+                    *out << "好的，我记住了。";
+                    out->flush();
+                }
+            }
+        };
+        class SilentTts : public audio_agent::ISpeechSynthesisEngine {
+        public:
+            bool SynthesizeStreaming(const std::string&, AudioChunkCallback cb) override {
+                std::vector<float> pcm(480, 0.0f);
+                return cb(pcm.data(), 480, 1.0f) != 0;
+            }
+            int32_t GetSampleRate() const override { return 24000; }
+        };
+        class NullPerception : public audio_agent::ISpeechPerceptionEngine {
+        public:
+            bool AcceptAudioChunk(const float*, int32_t) override { return false; }
+            bool IsEndpointDetected() override { return false; }
+            std::string GetRecognizedText(bool) override { return ""; }
+            void Reset() override {}
+        };
+
+        std::string tmp_dir = "/tmp/avatar_edge_cache_test_" + std::to_string(getpid());
+        fs::remove_all(tmp_dir);
+        auto pfs = std::make_shared<PosixFileSystem>(tmp_dir);
+        auto http = std::make_shared<MockHttpClient>();
+        auto llm = std::make_shared<CaptureLlm>();
+        auto pipe = std::make_shared<audio_agent::AudioAgentPipeline>(
+            std::make_shared<NullPerception>(), llm, std::make_shared<SilentTts>()
+        );
+        Harness harness(pfs, http, pipe);
+        HarnessConfig cfg;
+        cfg.app_data_dir = tmp_dir;
+        cfg.cloud_enabled = false;
+        cfg.is_offline = true;
+        ASSERT_TRUE(harness.Init(cfg));
+        ASSERT_TRUE(harness.Start());
+
+        harness.SubmitQuery("今天有点累");
+        {
+            std::unique_lock<std::mutex> lk(llm->mtx);
+            llm->cv.wait_for(lk, std::chrono::milliseconds(1000), [&]() { return llm->prompts.size() >= 1; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+        // Add a dynamic fact between turns; static system prefix must remain byte-identical!
+        pipe->AddFact("用户喜欢喝冰美式咖啡");
+        harness.SubmitQuery("我想喝咖啡");
+        {
+            std::unique_lock<std::mutex> lk(llm->mtx);
+            llm->cv.wait_for(lk, std::chrono::milliseconds(1000), [&]() { return llm->prompts.size() >= 2; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+        ASSERT_EQ(llm->prompts.size(), 2u);
+        auto extract_sys = [](const std::string& p) {
+            size_t end = p.find("<|im_end|>");
+            return end == std::string::npos ? std::string() : p.substr(0, end);
+        };
+        ASSERT_EQ(extract_sys(llm->prompts[0]), extract_sys(llm->prompts[1]));
+        ASSERT_TRUE(llm->prompts[1].find("用户喜欢喝冰美式咖啡") != std::string::npos);
+        ASSERT_TRUE(extract_sys(llm->prompts[1]).find("用户喜欢喝冰美式咖啡") == std::string::npos);
+
+        // L1 history must stay clean (no TurnEnvelope tags persisted in user_query)
+        auto turns = pipe->GetActiveTurns();
+        ASSERT_TRUE(!turns.empty());
+        for (const auto& t : turns) {
+            ASSERT_TRUE(t.user_query.find("本轮动态上下文") == std::string::npos);
+        }
+
+        harness.Stop();
+        fs::remove_all(tmp_dir);
+    }
+
+    // 5. C ABI: ae_abi_version() & audio_agent_pipeline_fail_cloud_turn()
+    {
+        ASSERT_EQ(ae_abi_version(), 1u);
+        int barge_in_count = 0;
+        audio_agent_callbacks_t cbs{};
+        cbs.on_barge_in = [](const char*, void* ud) {
+            (*static_cast<int*>(ud))++;
+        };
+        cbs.user_data = &barge_in_count;
+        audio_agent_pipeline_t* h = audio_agent_pipeline_create("测试助手", &cbs);
+        ASSERT_TRUE(h != nullptr);
+        ASSERT_TRUE(audio_agent_pipeline_start(h));
+        audio_agent_pipeline_start_cloud_turn(h, "测试网络中断");
+        audio_agent_pipeline_push_cloud_token(h, "未成句", strlen("未成句"));
+        audio_agent_pipeline_fail_cloud_turn(h);
+        ASSERT_EQ(barge_in_count, 0);
+        ASSERT_EQ(audio_agent_pipeline_get_state(h), AUDIO_AGENT_STATE_LISTENING);
+        audio_agent_pipeline_stop(h);
+        audio_agent_pipeline_destroy(h);
+    }
+
+    std::cout << "[PASS] PosixHttpClient SSE Abort, EDGE_SLM Cache Prefix, RollbackTokens & C ABI passed." << std::endl;
+}
+
 void RunHarnessTestSuites() {
     std::cout << "=======================================================\n";
     std::cout << "  Avatar Harness C++ Multi-Turn & Memory Unit Tests    \n";
@@ -1190,6 +1451,7 @@ void RunHarnessTestSuites() {
     TestPromptCacheFriendlyAssembly();
     TestEvidenceMemoryAndSidecar();
     TestPostSpeechClerkAndReflection();
+    TestPosixHttpSseAbortEdgeCacheAndCApi();
 
-    std::cout << "\nALL 16 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
+    std::cout << "\nALL 17 HARNESS TEST SUITES PASSED SUCCESSFULLY!\n";
 }

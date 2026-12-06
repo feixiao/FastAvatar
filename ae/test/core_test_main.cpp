@@ -13,6 +13,7 @@
 #include "SherpaOnnxTtsEngine.hpp"
 #include "TinyVocaTtsEngine.hpp"
 #include "TextFrontend.hpp"
+#include "SherpaOnnxPerceptionEngine.hpp"
 #include <iostream>
 #include <sstream>
 #include <cassert>
@@ -1754,6 +1755,143 @@ static void TestWakeWordKwsSuite() {
 
 
 
+// -------------------------------------------------------------
+// Test 19: DSP Speech VAD & Double-Talk Echo-Leakage Gate
+// -------------------------------------------------------------
+static std::vector<float> GenerateFormantSpeechFrame(size_t n, float amp, size_t phase_offset = 0) {
+    std::vector<float> out(n, 0.0f);
+    constexpr float kTwoPi = 6.28318530718f;
+    constexpr float kFs = 16000.0f;
+    for (size_t i = 0; i < n; ++i) {
+        float t = static_cast<float>(i + phase_offset) / kFs;
+        // Typical voiced speech formants: F1=500Hz, F2=1200Hz, F3=2400Hz
+        float s = 0.55f * std::sin(kTwoPi * 500.0f * t) +
+                  0.30f * std::sin(kTwoPi * 1200.0f * t) +
+                  0.15f * std::sin(kTwoPi * 2400.0f * t);
+        out[i] = amp * s;
+    }
+    return out;
+}
+
+static void TestDspSpeechVadAndDoubleTalkGate() {
+    LogTest("SherpaOnnxPerceptionEngine DSP Speech VAD & Double-Talk Echo Gate");
+
+    SherpaOnnxPerceptionEngine engine;
+    assert(!engine.LoadVadModel("/nonexistent/silero_vad.onnx"));
+    assert(!engine.IsNeuralVadLoaded());
+
+    // 1. Silence must not trigger
+    std::vector<float> silence(512, 0.0f);
+    for (int i = 0; i < 5; ++i) {
+        assert(!engine.AcceptAudioChunk(silence.data(), 512));
+    }
+
+    // 2. High-frequency white noise (deterministic LCG) must be rejected by ZCR + band ratio
+    std::vector<float> white_noise(512, 0.0f);
+    uint32_t rng = 0x12345678u;
+    for (size_t i = 0; i < 512; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        float u = (static_cast<float>(rng & 0xFFFFu) / 32768.0f) - 1.0f;
+        white_noise[i] = 0.08f * u;
+    }
+    assert(!engine.AcceptAudioChunk(white_noise.data(), 512));
+
+    // 3. Sharp impulse click (desk knock / keystroke) must be rejected by crest factor
+    std::vector<float> click(512, 0.0f);
+    click[200] = 0.85f;
+    click[201] = -0.80f;
+    click[202] = 0.55f;
+    assert(!engine.AcceptAudioChunk(click.data(), 512));
+
+    // 4. Genuine speech-band formants must trigger cleanly
+    auto speech = GenerateFormantSpeechFrame(512, 0.18f, 0);
+    assert(engine.AcceptAudioChunk(speech.data(), 512));
+    assert(engine.GetLastVadScore() > 0.5f);
+
+    // 5. Speaker reference double-talk gate: residual echo leakage (amp 0.08 while speaker RMS=0.35) must be suppressed
+    engine.Reset();
+    engine.SetSpeakerReferenceRms(0.35f);
+    auto echo_leak = GenerateFormantSpeechFrame(512, 0.08f, 512);
+    assert(!engine.AcceptAudioChunk(echo_leak.data(), 512));
+
+    // 6. Loud near-end user speech (amp 0.45 while speaker RMS=0.35) must break through for barge-in
+    auto near_speech = GenerateFormantSpeechFrame(512, 0.45f, 1024);
+    assert(engine.AcceptAudioChunk(near_speech.data(), 512));
+
+    LogPass("DSP Speech VAD & Double-Talk Echo Gate passed.");
+}
+
+// -------------------------------------------------------------
+// Test 20: Acoustic Barge-In Debounce & End-to-End Latency Telemetry
+// -------------------------------------------------------------
+static void TestAcousticBargeInDebounceAndLatencyTelemetry() {
+    LogTest("Acoustic Barge-In Debounce & End-to-End Latency Telemetry");
+
+    auto perception = std::make_shared<SherpaOnnxPerceptionEngine>();
+    auto llm = std::make_shared<SimulatedLlmEngine>();
+    auto tts = std::make_shared<SimulatedTtsEngine>();
+
+    std::atomic<bool> saw_speaking{false};
+    std::atomic<bool> saw_barge_in{false};
+    std::atomic<bool> saw_latency_cb{false};
+
+    PipelineObserver obs;
+    obs.on_state_changed = [&](AgentState next, AgentState) {
+        if (next == AgentState::SPEAKING) saw_speaking.store(true);
+    };
+    obs.on_barge_in = [&](const std::string&) {
+        saw_barge_in.store(true);
+    };
+    obs.on_latency_metrics = [&](const AcousticLatencyMetrics&) {
+        saw_latency_cb.store(true);
+    };
+
+    AudioAgentPipeline pipeline(perception, llm, tts, obs);
+    pipeline.SetBargeInConfirmFrames(3);
+    assert(pipeline.Start());
+
+    pipeline.SubmitUserQuery("你好，帮我介绍一下西湖");
+    for (int i = 0; i < 60 && !(saw_speaking.load() && saw_latency_cb.load()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    assert(saw_speaking.load());
+    assert(saw_latency_cb.load());
+
+    auto turn_metrics = pipeline.GetLastLatencyMetrics();
+    assert(turn_metrics.asr_endpoint_to_first_token_ms >= 0.0);
+    assert(turn_metrics.asr_endpoint_to_first_audio_ms >= turn_metrics.asr_endpoint_to_first_token_ms);
+
+    // 1. Push only 2 speech frames (< 3 confirm frames) + 1 silence frame -> must NOT barge-in!
+    auto sp1 = GenerateFormantSpeechFrame(512, 0.25f, 0);
+    auto sp2 = GenerateFormantSpeechFrame(512, 0.25f, 512);
+    std::vector<float> sil(512, 0.0f);
+    pipeline.PushMicAudio(sp1.data(), sp1.size());
+    pipeline.PushMicAudio(sp2.data(), sp2.size());
+    pipeline.PushMicAudio(sil.data(), sil.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    assert(!saw_barge_in.load());
+
+    // 2. Push 3 consecutive speech frames -> must trigger confirmed barge-in and record onset-to-mute latency!
+    for (int k = 0; k < 4; ++k) {
+        auto sp = GenerateFormantSpeechFrame(512, 0.30f, static_cast<size_t>(k) * 512);
+        pipeline.PushMicAudio(sp.data(), sp.size());
+    }
+    for (int i = 0; i < 40 && !saw_barge_in.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(saw_barge_in.load());
+    assert(pipeline.GetState() == AgentState::LISTENING);
+    assert(pipeline.GetSpeakerAvailableSamples() == 0);
+
+    auto bi_metrics = pipeline.GetLastLatencyMetrics();
+    assert(bi_metrics.vad_frame_us >= 0.0);
+    assert(bi_metrics.barge_in_onset_to_mute_ms >= 0.0);
+    assert(bi_metrics.barge_in_onset_to_mute_ms < 200.0);
+
+    pipeline.Stop();
+    LogPass("Acoustic Barge-In Debounce & End-to-End Latency Telemetry passed.");
+}
+
 void RunCoreTestSuites() {
     std::cout << "\n=======================================================\n";
     std::cout << "  Android AI Audio Agent C++17 Unit Test Suite\n";
@@ -1812,10 +1950,14 @@ void RunCoreTestSuites() {
 
     TestSherpaOnnxTtsEngineSuite();
     std::cout << std::endl;
-    TestTinyVocaTtsEngineSuite();
+    TestDspSpeechVadAndDoubleTalkGate();
+    std::cout << std::endl;
+    TestAcousticBargeInDebounceAndLatencyTelemetry();
     std::cout << std::endl;
     TestWakeWordKwsSuite();
     std::cout << std::endl;
+    TestTinyVocaTtsEngineSuite();
+    std::cout << std::endl;
 
-    std::cout << COLOR_GREEN << "ALL 18 TEST SUITES PASSED SUCCESSFULLY!" << COLOR_RESET << "\n\n";
+    std::cout << COLOR_GREEN << "ALL 20 TEST SUITES PASSED SUCCESSFULLY!" << COLOR_RESET << "\n\n";
 }

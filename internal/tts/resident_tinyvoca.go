@@ -24,12 +24,18 @@ var (
 type workerEvent struct {
 	Event       string  `json:"event"`
 	ID          string  `json:"id"`
+	WavPath     string  `json:"wav_path,omitempty"`
 	Error       string  `json:"error,omitempty"`
 	SynthMS     float64 `json:"synth_ms,omitempty"`
 	DurationS   float64 `json:"duration_s,omitempty"`
 	Interrupted bool    `json:"interrupted,omitempty"`
 }
 
+// ClosedLoopWavPlayer plays synthesized WAV files inside the same hardware AEC graph (e.g. macOS VoiceProcessingIO).
+type ClosedLoopWavPlayer interface {
+	PlayWav(ctx context.Context, wavPath string) error
+	StopAudio() error
+}
 // ResidentTinyVocaSynthesizer maintains a persistent tiny-voca-zh worker daemon,
 // avoiding per-sentence process fork overhead and enabling sub-30ms TTS synthesis.
 type ResidentTinyVocaSynthesizer struct {
@@ -49,8 +55,15 @@ type ResidentTinyVocaSynthesizer struct {
 	reqCounter  uint64
 	activeReqID string
 	activeChan  chan workerEvent
+	audioPlayer ClosedLoopWavPlayer
 }
-// NewResidentTinyVocaSynthesizer creates and starts a resident tiny-voca-zh synthesis engine.
+
+// SetAudioPlayer routes TinyVoca synthesized WAV playback through a closed-loop AEC player instead of spawning afplay.
+func (s *ResidentTinyVocaSynthesizer) SetAudioPlayer(player ClosedLoopWavPlayer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audioPlayer = player
+}
 // It prioritizes the native C++ binary (bin/tiny-voca-tts) over python, eliminating any Python runtime dependency.
 func NewResidentTinyVocaSynthesizer(binPath, modelDir string) (*ResidentTinyVocaSynthesizer, error) {
 	var isNative bool
@@ -289,6 +302,7 @@ func (s *ResidentTinyVocaSynthesizer) Speak(ctx context.Context, text string) er
 	s.activeChan = respChan
 	curVoice := s.voice
 	curSpeed := s.speed
+	player := s.audioPlayer
 
 	payload := map[string]interface{}{
 		"cmd":   "speak",
@@ -296,6 +310,7 @@ func (s *ResidentTinyVocaSynthesizer) Speak(ctx context.Context, text string) er
 		"text":  text,
 		"voice": curVoice,
 		"speed": curSpeed,
+		"play":  player == nil,
 	}
 
 	reqBytes, _ := json.Marshal(payload)
@@ -317,6 +332,12 @@ func (s *ResidentTinyVocaSynthesizer) Speak(ctx context.Context, text string) er
 		if ev.Event == "error" {
 			return errors.New(ev.Error)
 		}
+		if player != nil && ev.WavPath != "" {
+			defer os.Remove(ev.WavPath)
+			if err := player.PlayWav(ctx, ev.WavPath); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 }
@@ -324,14 +345,24 @@ func (s *ResidentTinyVocaSynthesizer) Speak(ctx context.Context, text string) er
 // Stop interrupts currently playing audio immediately without killing the daemon.
 func (s *ResidentTinyVocaSynthesizer) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	player := s.audioPlayer
+	stdin := s.stdin
+	activeReqID := s.activeReqID
+	s.mu.Unlock()
 
-	if s.stdin != nil && s.activeReqID != "" {
+	if player != nil {
+		_ = player.StopAudio()
+	}
+	if stdin != nil && activeReqID != "" {
 		stopPayload, _ := json.Marshal(map[string]interface{}{
 			"cmd": "stop",
-			"id":  s.activeReqID,
+			"id":  activeReqID,
 		})
-		_, _ = s.stdin.Write(append(stopPayload, '\n'))
+		s.mu.Lock()
+		if s.stdin != nil {
+			_, _ = s.stdin.Write(append(stopPayload, '\n'))
+		}
+		s.mu.Unlock()
 	}
 }
 

@@ -4,6 +4,7 @@ import AVFoundation
 
 class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -12,6 +13,7 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private var localeId: String = "zh-CN"
     private var mode: String = "hands_free" // "hands_free" | "ptt"
     private var isAvatarSpeaking: Bool = false
+    private var speakingStartTime: Date = Date.distantPast
     private var sessionStartTime: Date = Date()
     private var lastTranscriptionTime: Date = Date.distantPast
     private var lastText: String = ""
@@ -20,13 +22,37 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private var isListening: Bool = false
     private var isPttActive: Bool = false
     private var tapInstalled: Bool = false
+    private var playerAttached: Bool = false
     private var currentSessionID: Int = 0
+    private var currentPlaybackToken: Int = 0
     private var noiseFloor: Float = 0.003
+
+    // Speech-band DSP VAD state (300-3400Hz cascade + consecutive barge-in debounce)
+    private var hpPrevX: Float = 0
+    private var hpPrevY: Float = 0
+    private var lpPrevY: Float = 0
+    private var bargeInSpeechFrames: Int = 0
+    private let bargeInConfirmFrames: Int = 3
+    private let bargeInGraceSec: TimeInterval = 0.20
+    private var preRollBuffers: [AVAudioPCMBuffer] = []
+    private let maxPreRollFrames: Int = 5120 // ~320ms at 16kHz
 
     private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
     private var audioConverter: AVAudioConverter?
     private var reconfigureWorkItem: DispatchWorkItem?
     private var isReconfiguring: Bool = false
+
+    private func nowMs() -> Int64 {
+        return Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
+    }
+
+    private func ensurePlayerAttached() {
+        if !playerAttached {
+            audioEngine.attach(playerNode)
+            audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: nil)
+            playerAttached = true
+        }
+    }
 
     private func handleConfigurationChange() {
         guard isListening else { return }
@@ -66,12 +92,16 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             audioEngine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
         audioEngine.stop()
         audioEngine.reset()
+        playerAttached = false
 
         let inputNode = audioEngine.inputNode
+        ensurePlayerAttached()
         audioConverter = nil
-
         if #available(macOS 10.15, *) {
             if !inputNode.isVoiceProcessingEnabled {
                 do {
@@ -104,8 +134,8 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         guard !isListening else { return }
 
         let inputNode = audioEngine.inputNode
+        ensurePlayerAttached()
         audioConverter = nil
-
         if #available(macOS 10.15, *) {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
@@ -144,6 +174,9 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func stop() {
         guard isListening else { return }
         isListening = false
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
         audioEngine.stop()
         if tapInstalled {
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -196,16 +229,16 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                     self.hasSpeech = true
 
                     if self.isAvatarSpeaking {
-                        self.sendJSON(["event": "barge_in", "text": text])
+                        self.sendJSON(["event": "barge_in", "text": text, "ts_ms": self.nowMs()])
                     }
-                    self.sendJSON(["event": "partial", "text": text])
+                    self.sendJSON(["event": "partial", "text": text, "ts_ms": self.nowMs()])
                 }
 
                 if result.isFinal {
                     let finalText = !text.isEmpty ? text : self.lastText
                     if !finalText.isEmpty {
                         fputs("[avatar-asr] Finalized: \(finalText)\n", stderr)
-                        self.sendJSON(["event": "final", "text": finalText])
+                        self.sendJSON(["event": "final", "text": finalText, "ts_ms": self.nowMs()])
                     } else {
                         self.sendJSON(["event": "state", "state": "idle"])
                     }
@@ -252,57 +285,24 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    private func processAudioBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard let channelData = buffer.floatChannelData?[0] else { return }
-        let frames = Int(buffer.frameLength)
-        if frames <= 0 { return }
-
-        // 1. Calculate RMS energy
-        var sum: Float = 0
-        for i in 0..<frames {
-            let s = channelData[i]
-            sum += s * s
-        }
-        let rms = sqrt(sum / Float(frames))
-        // Dynamic adaptive noise floor tracking
-        if !hasSpeech && !isAvatarSpeaking {
-            noiseFloor = 0.95 * noiseFloor + 0.05 * min(rms, 0.03)
-        }
-        let speechThreshold = max(Float(0.006), noiseFloor * 2.2)
-        let isVoiceActive = rms > speechThreshold
-        let userSpeaking = isAvatarSpeaking ? (isVoiceActive && rms > max(Float(0.012), noiseFloor * 2.5)) : (hasSpeech || isVoiceActive)
-
-        if rms > 0.0015 {
-            sendJSON(["event": "vad", "speaking": userSpeaking, "energy": rms])
-        }
-
-        // 2. Hardware VoiceProcessingIO automatically cancels avatar speaker echo.
-        // For barge-in during avatar speech, detect genuine user conversational voice:
-        if isAvatarSpeaking {
-            if userSpeaking {
-                sendJSON(["event": "barge_in", "text": ""])
-            }
-            return
-        }
-
-        // 3. Convert input buffer to 16kHz mono buffer
+    private func convertTo16kMono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         let inputFormat = buffer.format
         if inputFormat.sampleRate == 16000 && inputFormat.channelCount == 1 {
-            // Native 16kHz mono: bypass converter directly
-            if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
-                recognitionRequest?.append(buffer)
+            guard let copy = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: buffer.frameLength),
+                  let src = buffer.floatChannelData?[0],
+                  let dst = copy.floatChannelData?[0] else {
+                return buffer
             }
+            copy.frameLength = buffer.frameLength
+            dst.initialize(from: src, count: Int(buffer.frameLength))
+            return copy
         } else if inputFormat.sampleRate == 16000,
                   let ch0 = buffer.floatChannelData?[0],
-                  let monoBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: buffer.frameLength) {
-            // VoiceProcessingIO 16kHz multi-channel (channel 0 is voice-processed speech)
+                  let monoBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: buffer.frameLength),
+                  let dst = monoBuffer.floatChannelData?[0] {
             monoBuffer.frameLength = buffer.frameLength
-            if let dst = monoBuffer.floatChannelData?[0] {
-                dst.initialize(from: ch0, count: Int(buffer.frameLength))
-            }
-            if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
-                recognitionRequest?.append(monoBuffer)
-            }
+            dst.initialize(from: ch0, count: Int(buffer.frameLength))
+            return monoBuffer
         } else {
             if audioConverter == nil || audioConverter?.inputFormat != inputFormat {
                 audioConverter = AVAudioConverter(from: inputFormat, to: targetFormat)
@@ -326,18 +326,130 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                     return buffer
                 }
                 if status != .error && outBuffer.frameLength > 0 {
-                    if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
-                        recognitionRequest?.append(outBuffer)
-                    }
-                }
-            } else if inputFormat.channelCount == 1 {
-                if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
-                    recognitionRequest?.append(buffer)
+                    return outBuffer
                 }
             }
         }
+        return nil
+    }
 
+    private func evaluateSpeechBandVad(_ mono16k: AVAudioPCMBuffer) -> (isSpeech: Bool, rms: Float) {
+        guard let ch = mono16k.floatChannelData?[0] else { return (false, 0) }
+        let frames = Int(mono16k.frameLength)
+        if frames <= 0 { return (false, 0) }
+
+        let alphaHp: Float = 0.8946
+        let alphaLp: Float = 0.5718
+        var totalSq: Float = 0
+        var bandSq: Float = 0
+        var peak: Float = 0
+        var zeroCrossings: Int = 0
+        var prevBp = lpPrevY
+
+        for i in 0..<frames {
+            let x = ch[i]
+            totalSq += x * x
+            let ax = abs(x)
+            if ax > peak { peak = ax }
+
+            let hp = alphaHp * (hpPrevY + x - hpPrevX)
+            hpPrevX = x
+            hpPrevY = hp
+            let bp = lpPrevY + alphaLp * (hp - lpPrevY)
+            lpPrevY = bp
+
+            bandSq += bp * bp
+            if (bp >= 0 && prevBp < 0) || (bp < 0 && prevBp >= 0) {
+                zeroCrossings += 1
+            }
+            prevBp = bp
+        }
+
+        let totalRms = sqrt(totalSq / Float(frames))
+        let bandRms = sqrt(bandSq / Float(frames))
+        let bandRatio = totalSq > 1e-12 ? (bandSq / totalSq) : 0
+        let zcr = Float(zeroCrossings) / Float(frames)
+        let crest = totalRms > 1e-6 ? (peak / totalRms) : 0
+
+        if !hasSpeech && !isAvatarSpeaking {
+            let clamped = min(bandRms, 0.035)
+            let alpha: Float = clamped < noiseFloor ? 0.12 : 0.03
+            noiseFloor = (1.0 - alpha) * noiseFloor + alpha * clamped
+        }
+
+        let baseThreshold = max(Float(0.008), noiseFloor * 2.4)
+        let speakingThreshold = max(Float(0.015), noiseFloor * 3.0)
+        let threshold = isAvatarSpeaking ? speakingThreshold : baseThreshold
+
+        let energyOk = bandRms > threshold
+        let bandOk = bandRatio >= 0.35
+        let zcrOk = (zcr >= 0.012 && zcr <= 0.36)
+        let notImpulse = crest <= 6.5
+        return (energyOk && bandOk && zcrOk && notImpulse, bandRms)
+    }
+
+    private func appendPreRoll(_ mono16k: AVAudioPCMBuffer) {
+        preRollBuffers.append(mono16k)
+        var total = preRollBuffers.reduce(0) { $0 + Int($1.frameLength) }
+        while total > maxPreRollFrames && preRollBuffers.count > 1 {
+            total -= Int(preRollBuffers.removeFirst().frameLength)
+        }
+    }
+
+    private func processAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+        guard let mono16k = convertTo16kMono(buffer) else { return }
+        let vad = evaluateSpeechBandVad(mono16k)
         let now = Date()
+        let userSpeaking = isAvatarSpeaking ? vad.isSpeech : (hasSpeech || vad.isSpeech)
+
+        if vad.rms > 0.0015 {
+            sendJSON(["event": "vad", "speaking": userSpeaking, "energy": vad.rms])
+        }
+
+        // 2. Closed-loop VoiceProcessingIO cancels speaker echo; require multi-frame speech debounce
+        //    + grace window before triggering barge-in, and replay pre-roll audio so opening syllables are preserved.
+        if isAvatarSpeaking {
+            appendPreRoll(mono16k)
+            let inGrace = now.timeIntervalSince(speakingStartTime) < bargeInGraceSec
+            if !inGrace && vad.isSpeech {
+                bargeInSpeechFrames += 1
+                if bargeInSpeechFrames >= bargeInConfirmFrames {
+                    bargeInSpeechFrames = 0
+                    let t0 = ProcessInfo.processInfo.systemUptime
+                    stopAudioInternal(cancelled: true)
+                    if speechSynthesizer.isSpeaking {
+                        speechSynthesizer.stopSpeaking(at: .immediate)
+                    }
+                    isAvatarSpeaking = false
+                    let muteMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000.0
+                    sendJSON([
+                        "event": "barge_in",
+                        "text": "",
+                        "ts_ms": nowMs(),
+                        "mute_ms": muteMs
+                    ])
+                    // Flush captured pre-roll PCM directly into recognizer so opening syllables are not clipped
+                    if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
+                        for pre in preRollBuffers {
+                            recognitionRequest?.append(pre)
+                        }
+                    }
+                    preRollBuffers.removeAll()
+                }
+            } else {
+                bargeInSpeechFrames = 0
+            }
+            return
+        }
+
+        bargeInSpeechFrames = 0
+        if !preRollBuffers.isEmpty {
+            preRollBuffers.removeAll()
+        }
+
+        if (mode == "hands_free" && isListening && !isFinalizing) || (mode == "ptt" && isPttActive) {
+            recognitionRequest?.append(mono16k)
+        }
 
         // 4. Hands-free utterance finalization on 900ms silence after speech (对齐大肥鱼自然轮次判停)
         if mode == "hands_free" && hasSpeech && !lastText.isEmpty && !isFinalizing {
@@ -410,9 +522,68 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func setAvatarSpeaking(_ speaking: Bool) {
+        if speaking && !isAvatarSpeaking {
+            speakingStartTime = Date()
+            bargeInSpeechFrames = 0
+        }
         isAvatarSpeaking = speaking
+        if !speaking {
+            bargeInSpeechFrames = 0
+            preRollBuffers.removeAll()
+        }
     }
+
+    func playWav(path: String) {
+        stopAudioInternal(cancelled: false)
+        let url = URL(fileURLWithPath: path)
+        guard let audioFile = try? AVAudioFile(forReading: url) else {
+            sendJSON(["event": "error", "message": "Failed to open wav file: \(path)"])
+            sendJSON(["event": "audio_done", "cancelled": true, "ts_ms": nowMs()])
+            return
+        }
+
+        ensurePlayerAttached()
+        if !audioEngine.isRunning {
+            try? audioEngine.start()
+        }
+
+        currentPlaybackToken += 1
+        let token = currentPlaybackToken
+        isAvatarSpeaking = true
+        speakingStartTime = Date()
+        bargeInSpeechFrames = 0
+
+        playerNode.scheduleFile(audioFile, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, token == self.currentPlaybackToken else { return }
+                self.isAvatarSpeaking = false
+                self.sendJSON(["event": "audio_done", "cancelled": false, "ts_ms": self.nowMs()])
+            }
+        }
+        playerNode.play()
+        sendJSON(["event": "audio_start", "ts_ms": nowMs()])
+    }
+
+    private func stopAudioInternal(cancelled: Bool) {
+        currentPlaybackToken += 1
+        let wasPlaying = playerNode.isPlaying
+        if wasPlaying {
+            playerNode.stop()
+            if cancelled {
+                sendJSON(["event": "audio_done", "cancelled": true, "ts_ms": nowMs()])
+            }
+        }
+    }
+
+    func stopAudio() {
+        stopAudioInternal(cancelled: true)
+        isAvatarSpeaking = false
+        bargeInSpeechFrames = 0
+        preRollBuffers.removeAll()
+    }
+
     func speak(text: String, rate: Float = 0.52) {
+        stopAudioInternal(cancelled: false)
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
@@ -420,29 +591,35 @@ class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         utterance.voice = AVSpeechSynthesisVoice(language: localeId)
         utterance.rate = rate
         isAvatarSpeaking = true
+        speakingStartTime = Date()
+        bargeInSpeechFrames = 0
         speechSynthesizer.speak(utterance)
     }
 
     func stopSpeaking() {
+        stopAudioInternal(cancelled: true)
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
         isAvatarSpeaking = false
+        bargeInSpeechFrames = 0
+        preRollBuffers.removeAll()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
         isAvatarSpeaking = true
-        sendJSON(["event": "tts_start"])
+        speakingStartTime = Date()
+        sendJSON(["event": "tts_start", "ts_ms": nowMs()])
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         isAvatarSpeaking = false
-        sendJSON(["event": "tts_done"])
+        sendJSON(["event": "tts_done", "ts_ms": nowMs()])
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         isAvatarSpeaking = false
-        sendJSON(["event": "tts_done", "cancelled": true])
+        sendJSON(["event": "tts_done", "cancelled": true, "ts_ms": nowMs()])
     }
 
     func setMode(_ m: String) {
@@ -515,6 +692,12 @@ DispatchQueue.global(qos: .userInteractive).async {
                 }
             case "stop_speaking":
                 manager.stopSpeaking()
+            case "play_wav":
+                if let path = json["path"] as? String {
+                    manager.playWav(path: path)
+                }
+            case "stop_audio":
+                manager.stopAudio()
             default:
                 break
             }

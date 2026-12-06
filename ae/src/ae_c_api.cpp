@@ -7,7 +7,7 @@
 #include "MockCloudLlmEngine.hpp"
 #include "SherpaOnnxPerceptionEngine.hpp"
 #include "platform/PosixFileSystem.hpp"
-#include "platform/MockHttpClient.hpp"
+#include "platform/PosixHttpClient.hpp"
 #include "CpuAffinity.hpp"
 
 #include <cstdlib>
@@ -46,6 +46,10 @@ struct ae_chunker_t {
 // 1. Unified Engine Lifecycle Implementation
 // -------------------------------------------------------------
 
+uint32_t ae_abi_version(void) {
+    return 1;
+}
+
 ae_engine_t* ae_create(const ae_config_t* config, const ae_callbacks_t* callbacks) {
     auto* handle = new ae_engine_t();
     if (callbacks) {
@@ -54,7 +58,7 @@ ae_engine_t* ae_create(const ae_config_t* config, const ae_callbacks_t* callback
 
     std::string data_dir = (config && config->app_data_dir) ? config->app_data_dir : "";
     auto fs = std::make_shared<PosixFileSystem>(data_dir);
-    auto http = std::make_shared<MockHttpClient>();
+    auto http = std::make_shared<PosixHttpClient>();
 
     handle->harness = std::make_shared<Harness>(fs, http);
     handle->pipeline = handle->harness->GetPipeline();
@@ -128,6 +132,12 @@ void ae_destroy(ae_engine_t* engine) {
         engine->harness->Stop();
     }
     delete engine;
+}
+
+void ae_fail_cloud_turn(ae_engine_t* engine) {
+    if (engine && engine->pipeline) {
+        engine->pipeline->FailCloudTurn();
+    }
 }
 
 // -------------------------------------------------------------
@@ -446,6 +456,9 @@ void audio_agent_pipeline_abort_cloud_turn(audio_agent_pipeline_t* handle) {
     if (handle && handle->pipeline) {
         handle->pipeline->AbortCloudTurn();
     }
+}
+void audio_agent_pipeline_fail_cloud_turn(audio_agent_pipeline_t* handle) {
+    ae_fail_cloud_turn(handle);
 }
 
 bool audio_agent_pipeline_set_persona(audio_agent_pipeline_t* handle, const char* persona_id) {

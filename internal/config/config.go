@@ -57,11 +57,11 @@ func (c *LLMConfig) GetEdgeEndpoint() ModelEndpointConfig {
 
 
 type TTSConfig struct {
-	Engine   string `json:"engine"`              // "tiny_voca", "sherpa_onnx", "mac_say"
-	Voice    string `json:"voice"`               // 发音人 ID (如 "66", "F1", "M1" 或别名 "whale")
+	Engine   string `json:"engine"`              // 固定使用自研蒸馏 "tiny_voca"
+	Voice    string `json:"voice"`               // 发音人 ID (如 "girlfriend", "F1", "M1")
 	Rate     int    `json:"rate"`                // 语速百分比调节
-	BinPath  string `json:"bin_path,omitempty"`  // sherpa-onnx-offline-tts-play 或 python 路径
-	ModelDir string `json:"model_dir,omitempty"` // VITS / tiny-voca 模型目录
+	BinPath  string `json:"bin_path,omitempty"`  // tiny_voca_tts 可执行文件路径
+	ModelDir string `json:"model_dir,omitempty"` // 自研蒸馏 tiny-voca-zh 模型目录
 }
 type ASRConfig struct {
 	Engine string `json:"engine"` // "native_mac", "mock"

@@ -10,6 +10,8 @@
 #include <oboe/Oboe.h>
 #elif defined(__APPLE__)
 #include <AudioToolbox/AudioQueue.h>
+#include <AudioToolbox/AudioUnit.h>
+#include <vector>
 #endif
 
 namespace audio_agent {
@@ -59,6 +61,14 @@ public:
     int32_t GetMicSampleRate() const { return mic_sample_rate_; }
     int32_t GetSpkSampleRate() const { return spk_sample_rate_; }
 
+    // True when platform hardware/DSP AEC (Oboe VoiceCommunication or macOS VoiceProcessingIO) is active
+    bool IsHardwareAecActive() const { return hardware_aec_active_.load(std::memory_order_acquire); }
+
+    // Recent speaker output RMS for downstream double-talk / echo-leakage gating (lock-free)
+    float GetRecentSpeakerRms() const { return recent_speaker_rms_.load(std::memory_order_acquire); }
+    void ClearSpeakerReference() { recent_speaker_rms_.store(0.0f, std::memory_order_release); }
+    void UpdateSpeakerReferenceRms(const float* samples, size_t count);
+
     // Test/simulation helper: inject mic frames into input pipeline
     size_t SimulateMicInput(const float* data, size_t count);
 
@@ -93,11 +103,35 @@ private:
     std::atomic<bool> is_running_{false};
     std::atomic<bool> is_restarting_{false};
     bool enable_hardware_streams_{false};
+    std::atomic<bool> hardware_aec_active_{false};
+    std::atomic<float> recent_speaker_rms_{0.0f};
 
 #if defined(AUDIO_AGENT_USE_OBOE)
     std::shared_ptr<oboe::AudioStream> input_stream_;
     std::shared_ptr<oboe::AudioStream> output_stream_;
 #elif defined(__APPLE__)
+    bool StartMacVoiceProcessingIO();
+    void StopMacVoiceProcessingIO();
+    static OSStatus MacVpInputCallback(
+        void* inRefCon,
+        AudioUnitRenderActionFlags* ioActionFlags,
+        const AudioTimeStamp* inTimeStamp,
+        UInt32 inBusNumber,
+        UInt32 inNumberFrames,
+        AudioBufferList* ioData
+    );
+    static OSStatus MacVpOutputCallback(
+        void* inRefCon,
+        AudioUnitRenderActionFlags* ioActionFlags,
+        const AudioTimeStamp* inTimeStamp,
+        UInt32 inBusNumber,
+        UInt32 inNumberFrames,
+        AudioBufferList* ioData
+    );
+
+    AudioUnit vp_unit_{nullptr};
+    std::vector<float> vp_input_scratch_;
+    std::vector<float> vp_output_scratch_;
     AudioQueueRef input_queue_{nullptr};
     AudioQueueRef output_queue_{nullptr};
     AudioQueueBufferRef in_buffers_[3]{nullptr, nullptr, nullptr};

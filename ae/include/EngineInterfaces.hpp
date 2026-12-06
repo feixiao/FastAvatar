@@ -65,6 +65,18 @@ public:
 
     // Notify perception engine of an external barge-in interruption event
     virtual void NotifyBargeIn() {}
+
+    // Optional: Load neural Silero VAD ONNX model (via sherpa-onnx C-API)
+    virtual bool LoadVadModel(const std::string& /*vad_model_path*/, float /*threshold*/ = 0.5f) { return false; }
+
+    // Returns true when neural VAD (Silero/Ten) is loaded and active
+    virtual bool IsNeuralVadLoaded() const { return false; }
+
+    // Provide recent speaker playback RMS so VAD can apply double-talk echo suppression
+    virtual void SetSpeakerReferenceRms(float /*ref_rms*/) {}
+
+    // Latest VAD speech confidence score in [0.0, 1.0]
+    virtual float GetLastVadScore() const { return 0.0f; }
 };
 
 /**
@@ -96,6 +108,18 @@ struct LlmStats {
     size_t generated_tokens{0};         // Tokens generated in current turn
     bool is_prefix_hit{false};          // Whether Prefix KV Cache was reused (Zero-delay)
     std::string engine_name{"MNN-LLM (On-Device)"}; // Name of active engine
+};
+
+/**
+ * End-to-End Acoustic, TTFT and Barge-in Latency Telemetry
+ */
+struct AcousticLatencyMetrics {
+    double vad_frame_us{0.0};                   // Last VAD frame compute time (microseconds)
+    double asr_endpoint_to_first_token_ms{0.0}; // TTFT: ASR endpoint / query submit -> first LLM token
+    double asr_endpoint_to_first_audio_ms{0.0}; // E2E: ASR endpoint / query submit -> first speaker PCM write
+    double barge_in_onset_to_mute_ms{0.0};      // Barge-in: confirmed user speech onset -> speaker buffer cleared
+    bool neural_vad_active{false};
+    bool hardware_aec_active{false};
 };
 
 /**

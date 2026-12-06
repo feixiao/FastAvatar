@@ -65,6 +65,7 @@ typedef struct {
 // -------------------------------------------------------------
 // 1. 统一 AI Audio Engine 生命周期管理
 // -------------------------------------------------------------
+AE_API uint32_t ae_abi_version(void);
 AE_API ae_engine_t* ae_create(const ae_config_t* config, const ae_callbacks_t* callbacks);
 AE_API bool ae_start(ae_engine_t* engine);
 AE_API void ae_stop(ae_engine_t* engine);
@@ -76,6 +77,7 @@ AE_API void ae_destroy(ae_engine_t* engine);
 AE_API void ae_submit_query(ae_engine_t* engine, const char* query);
 AE_API void ae_trigger_barge_in(ae_engine_t* engine);
 AE_API ae_state_t ae_get_state(const ae_engine_t* engine);
+AE_API void ae_fail_cloud_turn(ae_engine_t* engine);
 
 // -------------------------------------------------------------
 // 3. 声学 PCM 音频流推拉 (16kHz 采音，24kHz 放音)
@@ -173,6 +175,7 @@ AE_API void audio_agent_pipeline_start_cloud_turn(audio_agent_pipeline_t* handle
 AE_API void audio_agent_pipeline_push_cloud_token(audio_agent_pipeline_t* handle, const char* token, size_t len);
 AE_API void audio_agent_pipeline_finish_cloud_turn(audio_agent_pipeline_t* handle);
 AE_API void audio_agent_pipeline_abort_cloud_turn(audio_agent_pipeline_t* handle);
+AE_API void audio_agent_pipeline_fail_cloud_turn(audio_agent_pipeline_t* handle);
 AE_API bool audio_agent_pipeline_set_persona(audio_agent_pipeline_t* handle, const char* persona_id);
 AE_API char* audio_agent_pipeline_get_persona(const audio_agent_pipeline_t* handle);
 AE_API char* audio_agent_pipeline_get_persona_name(const audio_agent_pipeline_t* handle);

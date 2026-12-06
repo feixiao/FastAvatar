@@ -71,6 +71,13 @@ public:
     // Get current dialogue context for LLM prompt injection (System prompt + L3 facts + L1 turns)
     std::string FormatPromptContext(const std::string& current_query) const;
 
+    // Prompt Cache-friendly 4-layer assembly: static system_prompt_ stays byte-identical across turns,
+    // L1 history stays clean, and volatile turn_envelope is prepended ephemerally to the current user turn.
+    std::string FormatPromptContextWithEnvelope(
+        const std::string& current_query,
+        const std::string& turn_envelope
+    ) const;
+
     // Check if idle summarization should run (called periodically by idle monitor)
     bool MaybeTriggerIdleSummarization(int64_t current_time_ms);
 

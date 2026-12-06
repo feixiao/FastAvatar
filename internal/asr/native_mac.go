@@ -22,13 +22,15 @@ type NativeMacEngine struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
 	mu        sync.Mutex
-	running   bool
-	onPartial func(string)
-	onFinal   func(string)
-	onVAD     func(bool, float64)
-	onError   func(string)
-	onState   func(string)
-	ttsDoneCh chan struct{}
+	running     bool
+	onPartial   func(string)
+	onFinal     func(string)
+	onVAD       func(bool, float64)
+	onError     func(string)
+	onState     func(string)
+	onBargeIn   func(text string, tsMs int64, muteMs float64)
+	ttsDoneCh   chan struct{}
+	audioDoneCh chan struct{}
 }
 
 // NewNativeMacEngine creates a new macOS native ASR engine instance.
@@ -157,7 +159,7 @@ func (e *NativeMacEngine) readLoop(stdout io.Reader) {
 			locale, _ := payload["locale"].(string)
 			onDevice, _ := payload["on_device"].(bool)
 			fmt.Printf("[语音引擎] ASR 原生组件就绪 (语言: %s | 离线端侧识别: %v)\n", locale, onDevice)
-		case "partial", "barge_in":
+		case "partial":
 			if text, ok := payload["text"].(string); ok && text != "" {
 				e.mu.Lock()
 				cb := e.onPartial
@@ -165,6 +167,20 @@ func (e *NativeMacEngine) readLoop(stdout io.Reader) {
 				if cb != nil {
 					cb(text)
 				}
+			}
+		case "barge_in":
+			text, _ := payload["text"].(string)
+			tsMsFloat, _ := payload["ts_ms"].(float64)
+			muteMs, _ := payload["mute_ms"].(float64)
+			e.mu.Lock()
+			bargeCb := e.onBargeIn
+			partialCb := e.onPartial
+			e.mu.Unlock()
+			if bargeCb != nil {
+				bargeCb(text, int64(tsMsFloat), muteMs)
+			}
+			if text != "" && partialCb != nil {
+				partialCb(text)
 			}
 		case "final":
 			if text, ok := payload["text"].(string); ok && text != "" {
@@ -187,6 +203,16 @@ func (e *NativeMacEngine) readLoop(stdout io.Reader) {
 		case "tts_done":
 			e.mu.Lock()
 			ch := e.ttsDoneCh
+			e.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		case "audio_done":
+			e.mu.Lock()
+			ch := e.audioDoneCh
 			e.mu.Unlock()
 			if ch != nil {
 				select {
@@ -331,6 +357,48 @@ func (e *NativeMacEngine) StopSpeaking() error {
 	return e.SendCommand(map[string]interface{}{
 		"cmd": "stop_speaking",
 	})
+}
+
+// PlayWav plays a WAV file through avatar-asr's AVAudioEngine mainMixerNode so VoiceProcessingIO
+// forms a closed-loop hardware AEC reference on macOS.
+func (e *NativeMacEngine) PlayWav(ctx context.Context, wavPath string) error {
+	e.mu.Lock()
+	if !e.running {
+		e.mu.Unlock()
+		return fmt.Errorf("engine not running")
+	}
+	doneCh := make(chan struct{}, 1)
+	e.audioDoneCh = doneCh
+	e.mu.Unlock()
+
+	if err := e.SendCommand(map[string]interface{}{
+		"cmd":  "play_wav",
+		"path": wavPath,
+	}); err != nil {
+		return err
+	}
+
+	select {
+	case <-ctx.Done():
+		_ = e.StopAudio()
+		return ctx.Err()
+	case <-doneCh:
+		return nil
+	}
+}
+
+// StopAudio immediately halts closed-loop playback inside avatar-asr.
+func (e *NativeMacEngine) StopAudio() error {
+	return e.SendCommand(map[string]interface{}{
+		"cmd": "stop_audio",
+	})
+}
+
+// SetBargeInCallback registers a handler invoked immediately on confirmed acoustic or transcript barge-in.
+func (e *NativeMacEngine) SetBargeInCallback(cb func(text string, tsMs int64, muteMs float64)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onBargeIn = cb
 }
 
 func (e *NativeMacEngine) SetCallbacks(

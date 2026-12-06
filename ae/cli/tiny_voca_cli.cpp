@@ -121,8 +121,11 @@ static void RunDaemon(audio_agent::TinyVocaTtsEngine& engine) {
                 std::string text = req.value("text", "");
                 std::string voice = req.value("voice", "GIRLFRIEND");
                 float speed = req.value("speed", 1.0f);
+                bool play_locally = req.value("play", true);
 
-                StopCurrentPlayback();
+                if (play_locally) {
+                    StopCurrentPlayback();
+                }
 
                 if (text.empty()) {
                     json resp = {
@@ -160,6 +163,19 @@ static void RunDaemon(audio_agent::TinyVocaTtsEngine& engine) {
                 if (fd >= 0) close(fd);
 
                 WriteWav(tmp_path, audio, engine.GetSampleRate());
+
+                if (!play_locally) {
+                    json resp = {
+                        {"event", "done"},
+                        {"id", req_id},
+                        {"wav_path", std::string(tmp_path)},
+                        {"synth_ms", synth_ms},
+                        {"duration_s", duration_s},
+                        {"interrupted", false}
+                    };
+                    std::cout << resp.dump() << std::endl;
+                    continue;
+                }
 
                 bool play_ok = PlayAudioFile(tmp_path);
                 unlink(tmp_path);

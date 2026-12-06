@@ -280,12 +280,12 @@ sequenceDiagram
 | 4 | ~~云端网络错误被记为打断~~ 已修复：传输失败走 `FailCloudTurn` | §10 | — |
 | 5 | ~~`Init` 后调用 `SetObserver` 会覆盖级联~~ 已修复：`SetObserver` 重新编织 worker 级联 | [Harness.cpp](../src/Harness.cpp) | — |
 | 6 | ~~`memory.json` 写入非原子，且多线程并发写~~ 已修复：tmp + fsync + rename，`Save()` 串行化 | §8 | — |
-| 7 | `RollbackTokens(spoken_so_far.size())` 传的是 UTF-8 字节数，不是 token 数 | [AudioAgentPipeline.cpp:220-221](../src/AudioAgentPipeline.cpp#L220-L221) | KV 回滚位置不准 |
+| 7 | ~~`RollbackTokens(spoken_so_far.size())` 传的是 UTF-8 字节数，不是 token 数~~ 已修复：改为 `AudioAgentPipeline::EstimateTokenCount(spoken_so_far)` 按 UTF-8 码点与词片估算 token | [AudioAgentPipeline.cpp](../src/AudioAgentPipeline.cpp) | — |
 | 8 | ~~`ThreeTierMemory::GetSystemPrompt()` 无锁返回引用~~ 已修复：加锁返回深拷贝值 | [ThreeTierMemory.hpp](../include/ThreeTierMemory.hpp) | — |
-| 9 | C ABI 写死 `MockHttpClient` | [ae_c_api.cpp:55](../src/ae_c_api.cpp#L55) | 经 `ae.h` 接入时云端慢环不可用 |
+| 9 | ~~C ABI 写死 `MockHttpClient`~~ 已修复：`ae_create` 接入真实可中断 `PosixHttpClient` | [ae_c_api.cpp](../src/ae_c_api.cpp) | — |
 | 10 | CPU 亲和性绑定未接入：`CpuAffinity` 只在测试中调用 | `src/` 无调用点 | 头文件注释中的大小核绑定不成立 |
 | 11 | ~~watchdog / N-gram 兜底话术被丢弃~~ 已修复：`EnqueueTtsSentence` 支持 `force=true` 直通 | [AudioAgentPipeline.cpp](../src/AudioAgentPipeline.cpp) | — |
-| 12 | C ABI `audio_agent_pipeline_abort_cloud_turn` 只有打断语义，没有对应 `FailCloudTurn` 的入口 | [ae_c_api.cpp](../src/ae_c_api.cpp) | 经 C ABI 自行驱动云端流的宿主，网络错误仍会被记为打断 |
+| 12 | ~~C ABI `audio_agent_pipeline_abort_cloud_turn` 只有打断语义，没有对应 `FailCloudTurn` 的入口~~ 已修复：新增 `ae_fail_cloud_turn` / `audio_agent_pipeline_fail_cloud_turn` 与 `ae_abi_version` | [ae_c_api.cpp](../src/ae_c_api.cpp) | — |
 
 ---
 
@@ -294,8 +294,8 @@ sequenceDiagram
 | 接口 | 方法 | 现有实现 |
 | :--- | :--- | :--- |
 | [IFileSystem](../include/platform/IFileSystem.hpp) | `ReadFile`、`WriteFile`、`FileExists`、`CreateDirectories`、`GetAppDataDir` | `PosixFileSystem`（macOS / Linux / Android NDK 通用；Android 由上层传入 `filesDir`） |
-| [IHttpClient](../include/platform/IHttpClient.hpp) | `Post`、`StreamSSE(url, headers_json, body, on_token, on_done, on_error)`、`AbortStream`（默认空实现） | 仅 **[Mock]** `MockHttpClient`；libcurl / OkHttp / NSURLSession **[未实现]** |
-| [IAudioDevice](../include/platform/IAudioDevice.hpp) | `StartCapture(cb)`、`StopCapture`、`StartPlayback(rate)`、`StopPlayback`、`WritePlaybackPcm` | 无实现，Harness 也不调用；音频实际走 Pipeline 内部的 `FullDuplexAudioIO` |
+| [IHttpClient](../include/platform/IHttpClient.hpp) | `Post`、`StreamSSE(url, headers_json, body, on_token, on_done, on_error)`、`AbortStream` | `PosixHttpClient`（原生 POSIX Socket + chunked/coalesced SSE + 线程安全 `shutdown` 瞬时打断，已接入 `ae_create`）；测试用 `MockHttpClient` |
+| [IAudioDevice](../include/platform/IAudioDevice.hpp) | `StartCapture(cb)`、`StopCapture`、`StartPlayback(rate)`、`StopPlayback`、`WritePlaybackPcm` | 无实现，Harness 也不调用；音频实际走 Pipeline 内部的 `FullDuplexAudioIO`（macOS `VoiceProcessingIO` / Android Oboe） |
 
 新增 `IHttpClient` 实现的要求：`StreamSSE` 在 CloudBridge worker 线程上阻塞调用；`AbortStream` 必须能从其他线程让 `StreamSSE` 尽快返回（见 §7）；`on_done` / `on_error` 二者恰好调用一次。
 

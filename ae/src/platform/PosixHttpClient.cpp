@@ -209,17 +209,30 @@ int PosixHttpClient::ConnectSocket(const ParsedUrl& parsed, int timeout_ms) {
             break;
         }
         if (errno == EINPROGRESS) {
-            struct pollfd pfd{};
-            pfd.fd = sock;
-            pfd.events = POLLOUT;
-            int poll_res = poll(&pfd, 1, timeout_ms);
-            if (poll_res > 0 && (pfd.revents & POLLOUT)) {
-                int err = 0;
-                socklen_t len = sizeof(err);
-                if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
-                    fcntl(sock, F_SETFL, flags);
+            int remaining = timeout_ms;
+            bool connected = false;
+            while (remaining > 0 && !aborted_.load(std::memory_order_acquire)) {
+                int slice = std::min(remaining, 50);
+                struct pollfd pfd{};
+                pfd.fd = sock;
+                pfd.events = POLLOUT;
+                int poll_res = poll(&pfd, 1, slice);
+                if (poll_res > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP))) {
+                    int err = 0;
+                    socklen_t len = sizeof(err);
+                    if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+                        fcntl(sock, F_SETFL, flags);
+                        connected = true;
+                    }
                     break;
                 }
+                if (poll_res < 0 && errno != EINTR) {
+                    break;
+                }
+                remaining -= slice;
+            }
+            if (connected) {
+                break;
             }
         }
 
@@ -400,9 +413,25 @@ bool PosixHttpClient::StreamSSE(
         if (on_error) on_error("Connection refused to " + parsed.host + ":" + std::to_string(parsed.port));
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (aborted_.load(std::memory_order_acquire)) {
+            close(sock);
+            return false;
+        }
+        active_socket_.store(sock, std::memory_order_release);
+    }
 
-    active_socket_.store(sock, std::memory_order_release);
-
+    auto close_stream_socket = [&]() {
+        int s = -1;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            s = active_socket_.exchange(-1, std::memory_order_acq_rel);
+        }
+        if (s >= 0) {
+            close(s);
+        }
+    };
     std::ostringstream req;
     req << "POST " << parsed.path << " HTTP/1.1\r\n";
     req << "Host: " << parsed.host << ":" << parsed.port << "\r\n";
@@ -425,9 +454,10 @@ bool PosixHttpClient::StreamSSE(
     req << body;
 
     if (!SendAll(sock, req.str())) {
-        int s = active_socket_.exchange(-1);
-        if (s >= 0) close(s);
-        if (on_error) on_error("Failed to send request body");
+        close_stream_socket();
+        if (on_error && !aborted_.load(std::memory_order_acquire)) {
+            on_error("Failed to send request body");
+        }
         return false;
     }
 
@@ -460,9 +490,10 @@ bool PosixHttpClient::StreamSSE(
     }
 
     if (!headers_parsed || aborted_.load(std::memory_order_acquire)) {
-        int s = active_socket_.exchange(-1);
-        if (s >= 0) close(s);
-        if (on_error && !aborted_.load()) on_error("Failed to receive HTTP headers");
+        close_stream_socket();
+        if (on_error && !aborted_.load(std::memory_order_acquire)) {
+            on_error("Failed to receive HTTP headers");
+        }
         return false;
     }
 
@@ -470,9 +501,10 @@ bool PosixHttpClient::StreamSSE(
     size_t first_line_end = header_buf.find("\r\n");
     std::string status_line = (first_line_end != std::string::npos) ? header_buf.substr(0, first_line_end) : header_buf;
     if (status_line.find("200") == std::string::npos) {
-        int s = active_socket_.exchange(-1);
-        if (s >= 0) close(s);
-        if (on_error) on_error("HTTP error response: " + status_line);
+        close_stream_socket();
+        if (on_error && !aborted_.load(std::memory_order_acquire)) {
+            on_error("HTTP error response: " + status_line);
+        }
         return false;
     }
 
@@ -484,12 +516,13 @@ bool PosixHttpClient::StreamSSE(
 
     // 2. Stream and decode SSE lines
     bool done_signaled = false;
-    std::string chunk_raw_buf = stream_buf;
+    std::string chunk_raw_buf;
     std::string sse_line_buf;
 
     auto process_sse_lines = [&](std::string& text_buffer) {
         size_t line_end = 0;
-        while ((line_end = text_buffer.find('\n')) != std::string::npos) {
+        while (!aborted_.load(std::memory_order_acquire) &&
+               (line_end = text_buffer.find('\n')) != std::string::npos) {
             std::string line = text_buffer.substr(0, line_end);
             text_buffer.erase(0, line_end + 1);
 
@@ -516,73 +549,96 @@ bool PosixHttpClient::StreamSSE(
         }
     };
 
-    while (!aborted_.load(std::memory_order_acquire) && !done_signaled) {
+    auto drain_chunked = [&]() -> bool {
+        while (!chunk_raw_buf.empty() && !aborted_.load(std::memory_order_acquire)) {
+            size_t rn = chunk_raw_buf.find("\r\n");
+            if (rn == std::string::npos) break;
+
+            std::string hex_str = chunk_raw_buf.substr(0, rn);
+            size_t semi = hex_str.find(';');
+            if (semi != std::string::npos) hex_str = hex_str.substr(0, semi);
+            hex_str = Trim(hex_str);
+
+            if (hex_str.empty()) {
+                chunk_raw_buf.erase(0, rn + 2);
+                continue;
+            }
+
+            size_t chunk_len = 0;
+            try {
+                chunk_len = std::stoul(hex_str, nullptr, 16);
+            } catch (...) {
+                break;
+            }
+
+            if (chunk_len == 0) {
+                return true; // Chunked EOF
+            }
+
+            size_t data_start = rn + 2;
+            if (chunk_raw_buf.size() < data_start + chunk_len + 2) {
+                break;
+            }
+
+            std::string chunk_data = chunk_raw_buf.substr(data_start, chunk_len);
+            chunk_raw_buf.erase(0, data_start + chunk_len + 2);
+
+            sse_line_buf.append(chunk_data);
+            process_sse_lines(sse_line_buf);
+            if (done_signaled) return true;
+        }
+        return false;
+    };
+
+    // Process any body bytes that arrived in the same packet as HTTP headers
+    bool chunked_eof = false;
+    if (!stream_buf.empty()) {
+        if (!is_chunked) {
+            sse_line_buf.append(stream_buf);
+            process_sse_lines(sse_line_buf);
+        } else {
+            chunk_raw_buf.append(stream_buf);
+            chunked_eof = drain_chunked();
+        }
+    }
+
+    while (!aborted_.load(std::memory_order_acquire) && !done_signaled && !chunked_eof) {
         struct pollfd pfd{};
         pfd.fd = sock;
         pfd.events = POLLIN;
-        int pr = poll(&pfd, 1, 100);
-        if (pr < 0) break;
-        if (pr == 0) continue; // poll timeout check
+        int pr = poll(&pfd, 1, 50);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
 
         ssize_t n = recv(sock, buf, sizeof(buf), 0);
-        if (n <= 0) break; // EOF or disconnect
+        if (n <= 0) break;
 
         if (!is_chunked) {
             sse_line_buf.append(buf, n);
             process_sse_lines(sse_line_buf);
         } else {
             chunk_raw_buf.append(buf, n);
-            // Decode HTTP chunks
-            while (!chunk_raw_buf.empty()) {
-                size_t rn = chunk_raw_buf.find("\r\n");
-                if (rn == std::string::npos) break;
-
-                std::string hex_str = chunk_raw_buf.substr(0, rn);
-                size_t semi = hex_str.find(';');
-                if (semi != std::string::npos) hex_str = hex_str.substr(0, semi);
-                hex_str = Trim(hex_str);
-
-                if (hex_str.empty()) {
-                    chunk_raw_buf.erase(0, rn + 2);
-                    continue;
-                }
-
-                size_t chunk_len = 0;
-                try {
-                    chunk_len = std::stoul(hex_str, nullptr, 16);
-                } catch (...) {
-                    break;
-                }
-
-                if (chunk_len == 0) {
-                    // Chunked EOF
-                    break;
-                }
-
-                size_t data_start = rn + 2;
-                if (chunk_raw_buf.size() < data_start + chunk_len + 2) {
-                    // Waiting for more chunk data
-                    break;
-                }
-
-                std::string chunk_data = chunk_raw_buf.substr(data_start, chunk_len);
-                chunk_raw_buf.erase(0, data_start + chunk_len + 2);
-
-                sse_line_buf.append(chunk_data);
-                process_sse_lines(sse_line_buf);
-                if (done_signaled) break;
-            }
+            chunked_eof = drain_chunked();
         }
     }
 
-    int s = active_socket_.exchange(-1);
-    if (s >= 0) close(s);
+    close_stream_socket();
 
-    if (!done_signaled && !aborted_.load(std::memory_order_acquire)) {
+    if (aborted_.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    if (!done_signaled) {
         if (!sse_line_buf.empty()) {
+            sse_line_buf.push_back('\n');
             process_sse_lines(sse_line_buf);
         }
-        if (on_done) on_done();
+        if (!done_signaled && on_done) {
+            on_done();
+        }
     }
 
     return true;
@@ -590,10 +646,11 @@ bool PosixHttpClient::StreamSSE(
 
 void PosixHttpClient::AbortStream() {
     aborted_.store(true, std::memory_order_release);
-    int s = active_socket_.exchange(-1);
+    std::lock_guard<std::mutex> lock(mtx_);
+    int s = active_socket_.load(std::memory_order_acquire);
     if (s >= 0) {
+        // Wake up poll/recv immediately without closing fd out from under StreamSSE owner thread
         shutdown(s, SHUT_RDWR);
-        close(s);
     }
 }
 

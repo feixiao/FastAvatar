@@ -17,6 +17,7 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <chrono>
 #include <memory>
 #include <functional>
 
@@ -41,6 +42,7 @@ struct PipelineObserver {
     std::function<void(const std::string& action_name, const std::string& raw_tag)> on_action;
     std::function<void(const std::string& action_name, const std::string& direction, float distance)> on_action_command;
     std::function<void(const std::string& keyword)> on_wake_word_detected;
+    std::function<void(const AcousticLatencyMetrics& metrics)> on_latency_metrics;
 };
 
 /**
@@ -85,6 +87,12 @@ public:
     // Directly submit text query (e.g. from ASR or UI test input)
     void SubmitUserQuery(std::string user_query);
 
+    // Submit text query with ephemeral Layer-3 TurnEnvelope (keeps Layer 0/1 static system prefix KV-cache stable)
+    void SubmitUserQueryWithEnvelope(std::string user_query, std::string turn_envelope);
+
+    // Estimate BPE token count from UTF-8 text for accurate KV Cache rollback (replaces raw byte count)
+    static size_t EstimateTokenCount(const std::string& utf8_text);
+
     // Directly push mic audio data (e.g. from Oboe or simulated file)
     size_t PushMicAudio(const float* data, size_t count);
 
@@ -97,6 +105,26 @@ public:
         if (audio_io_) {
             audio_io_->EnableHardwareStreams(enable);
         }
+    }
+    bool IsHardwareAecActive() const {
+        return audio_io_ && audio_io_->IsHardwareAecActive();
+    }
+    bool LoadVadModel(const std::string& vad_model_path, float threshold = 0.5f) {
+        return perception_engine_ && perception_engine_->LoadVadModel(vad_model_path, threshold);
+    }
+    bool IsNeuralVadLoaded() const {
+        return perception_engine_ && perception_engine_->IsNeuralVadLoaded();
+    }
+    // Consecutive speech frames required during THINKING/SPEAKING before triggering barge-in (default 3 = 96ms at 32ms/frame)
+    void SetBargeInConfirmFrames(int frames) {
+        barge_in_confirm_frames_.store(frames < 1 ? 1 : frames, std::memory_order_release);
+    }
+    int GetBargeInConfirmFrames() const {
+        return barge_in_confirm_frames_.load(std::memory_order_acquire);
+    }
+    AcousticLatencyMetrics GetLastLatencyMetrics() const {
+        std::lock_guard<std::mutex> lock(latency_mtx_);
+        return last_latency_;
     }
 
 
@@ -238,10 +266,16 @@ private:
     // Three-Tier Memory
     ThreeTierMemory memory_;
 
+    struct QueuedQuery {
+        std::string query;
+        std::string turn_envelope;
+        bool cache_friendly{false};
+    };
+
     // Query Queue for Cognition Thread
     std::mutex query_mtx_;
     std::condition_variable query_cv_;
-    std::queue<std::string> query_queue_;
+    std::queue<QueuedQuery> query_queue_;
 
     // TTS Queue for Expression Thread
     std::mutex tts_mtx_;
@@ -265,6 +299,17 @@ private:
     std::unique_ptr<StreamingSentenceChunker> cloud_chunker_;
     std::string cloud_assistant_response_;
 
+
+    // Barge-in debounce & End-to-End Acoustic Latency Telemetry
+    std::atomic<int> barge_in_confirm_frames_{3};
+    mutable std::mutex latency_mtx_;
+    AcousticLatencyMetrics last_latency_;
+    std::chrono::steady_clock::time_point turn_submit_tp_{};
+    std::chrono::steady_clock::time_point barge_in_onset_tp_{};
+    bool turn_timing_active_{false};
+    bool first_token_recorded_{false};
+    bool first_audio_recorded_{false};
+    bool barge_in_onset_active_{false};
     // Wake Word State
     std::atomic<bool> wake_word_enabled_{false};
     mutable std::mutex wake_words_mtx_;

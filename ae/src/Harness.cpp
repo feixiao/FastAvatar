@@ -407,10 +407,16 @@ void Harness::SubmitQuery(const std::string& query) {
         return;
     }
 
-    // 4. 端侧 SLM 快环或系统指令 (若处于角色/技能模式，注入专为 3B 深度蒸馏的复合 Prompt 与交互协议)
+    // 4. 端侧 SLM 快环 (Prompt Cache 友好四层组装：Layer 0/1 静态前缀驻留 system，Layer 3 瞬态信封注入本轮 user)
     if (decision.route == ExecutionRoute::EDGE_SLM) {
-        std::string edge_prompt = AssembleCombinedPrompt(query, /*is_edge_slm=*/true);
-        pipeline_->GetMemory().SetSystemPrompt(edge_prompt);
+        std::string static_edge_prompt = AssembleStaticSystemPrompt(/*is_edge_slm=*/true);
+        if (!static_edge_prompt.empty() && pipeline_->GetMemory().GetSystemPrompt() != static_edge_prompt) {
+            pipeline_->GetMemory().SetSystemPrompt(static_edge_prompt);
+        }
+        TurnEnvelope env = BuildTurnEnvelope(query);
+        std::string env_text = CloudBridge::FormatTurnEnvelope(env);
+        pipeline_->SubmitUserQueryWithEnvelope(query, std::move(env_text));
+        return;
     }
     pipeline_->SubmitUserQuery(query);
 }

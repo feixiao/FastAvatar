@@ -126,6 +126,40 @@ std::string ThreeTierMemory::FormatPromptContext(const std::string& current_quer
     return prompt;
 }
 
+std::string ThreeTierMemory::FormatPromptContextWithEnvelope(
+    const std::string& current_query,
+    const std::string& turn_envelope
+) const {
+    std::lock_guard<std::mutex> lock(mtx_);
+
+    std::string prompt;
+    prompt.reserve(system_prompt_.size() + turn_envelope.size() + current_query.size() + 256 + l1_active_turns_.size() * 128);
+
+    // Layer 0 + Layer 1: Static system prefix (byte-stable across turns for Prefix KV Cache hit)
+    prompt += "<|im_start|>system\n";
+    prompt += system_prompt_;
+    prompt += "<|im_end|>\n";
+
+    // Layer 2: Append-only L1 dialogue history (never contains ephemeral envelopes)
+    for (const auto& turn : l1_active_turns_) {
+        prompt += "<|im_start|>user\n";
+        prompt += turn.user_query;
+        prompt += "<|im_end|>\n<|im_start|>assistant\n";
+        prompt += turn.assistant_response;
+        prompt += "<|im_end|>\n";
+    }
+
+    // Layer 3: Ephemeral turn envelope prepended only to current user turn
+    prompt += "<|im_start|>user\n";
+    if (!turn_envelope.empty()) {
+        prompt += turn_envelope;
+        prompt += "\n\n";
+    }
+    prompt += current_query;
+    prompt += "<|im_end|>\n<|im_start|>assistant\n";
+    return prompt;
+}
+
 /**
  * @brief 对话间歇期闲置归纳触发器（运行于后台 IdleMonitor 线程）
  * 

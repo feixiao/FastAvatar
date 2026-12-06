@@ -281,8 +281,22 @@ void AudioAgentPipeline::TriggerBargeIn() {
         if (spk_ring_buffer_) {
             spk_ring_buffer_->clear();
         }
-
-        // 第 4 步：记忆回滚与大模型 KV 缓存截断
+        if (audio_io_) {
+            audio_io_->ClearSpeakerReference();
+        }
+        {
+            auto mute_done_tp = std::chrono::steady_clock::now();
+            std::lock_guard<std::mutex> llock(latency_mtx_);
+            if (barge_in_onset_active_) {
+                last_latency_.barge_in_onset_to_mute_ms =
+                    std::chrono::duration<double, std::milli>(mute_done_tp - barge_in_onset_tp_).count();
+                barge_in_onset_active_ = false;
+            } else {
+                last_latency_.barge_in_onset_to_mute_ms = 0.0;
+            }
+            last_latency_.neural_vad_active = IsNeuralVadLoaded();
+            last_latency_.hardware_aec_active = IsHardwareAecActive();
+        }
         std::string spoken_so_far;
         AffectiveState start_aff;
         {
@@ -293,10 +307,9 @@ void AudioAgentPipeline::TriggerBargeIn() {
         memory_.RollbackLastAssistantTurn(spoken_so_far);
 
         if (llm_engine_) {
-            size_t tokens_to_keep = spoken_so_far.size();
+            size_t tokens_to_keep = EstimateTokenCount(spoken_so_far);
             llm_engine_->RollbackTokens(tokens_to_keep);
         }
-
         if (observer_.on_barge_in) {
             observer_.on_barge_in(spoken_so_far);
         }
@@ -315,11 +328,70 @@ void AudioAgentPipeline::TriggerBargeIn() {
 }
 
 /**
+ * @brief 基于 UTF-8 码点与英文词片估算 BPE Token 数（修复直接传字节数导致中文 KV 回滚偏大 3x 的缺陷）
+ */
+size_t AudioAgentPipeline::EstimateTokenCount(const std::string& utf8_text) {
+    size_t tokens = 0;
+    size_t ascii_word_len = 0;
+    auto flush_ascii_word = [&]() {
+        if (ascii_word_len > 0) {
+            tokens += (ascii_word_len + 5) / 6; // common 1-6 char English words = 1 BPE token
+            ascii_word_len = 0;
+        }
+    };
+
+    size_t i = 0;
+    const size_t n = utf8_text.size();
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(utf8_text[i]);
+        if (c < 0x80) {
+            if (std::isalnum(c)) {
+                ascii_word_len++;
+            } else {
+                flush_ascii_word();
+                if (!std::isspace(c)) {
+                    tokens += 1;
+                }
+            }
+            i += 1;
+        } else if ((c & 0xE0) == 0xC0) {
+            flush_ascii_word();
+            tokens += 1;
+            i += (i + 2 <= n) ? 2 : 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            // 3-byte UTF-8 (CJK ideographs & full-width punctuation): ~1 token per character
+            flush_ascii_word();
+            tokens += 1;
+            i += (i + 3 <= n) ? 3 : 1;
+        } else if ((c & 0xF8) == 0xF0) {
+            // 4-byte UTF-8 (emoji / supplementary planes): ~2 tokens
+            flush_ascii_word();
+            tokens += 2;
+            i += (i + 4 <= n) ? 4 : 1;
+        } else {
+            // Stray continuation byte
+            flush_ascii_word();
+            i += 1;
+        }
+    }
+    flush_ascii_word();
+    return tokens;
+}
+
+/**
  * @brief 投递一条已完成识别的用户提问至认知处理队列
  */
 void AudioAgentPipeline::SubmitUserQuery(std::string user_query) {
     if (user_query.empty()) return;
-
+    {
+        std::lock_guard<std::mutex> llock(latency_mtx_);
+        if (!turn_timing_active_) {
+            turn_submit_tp_ = std::chrono::steady_clock::now();
+            turn_timing_active_ = true;
+            first_token_recorded_ = false;
+            first_audio_recorded_ = false;
+        }
+    }
     // 1. 口语伴侣人格切换即时拦截 (<0.1ms)
     std::string confirmation;
     PersonaSlot new_slot;
@@ -347,11 +419,49 @@ void AudioAgentPipeline::SubmitUserQuery(std::string user_query) {
 
     {
         std::lock_guard<std::mutex> lock(query_mtx_);
-        query_queue_.push(std::move(user_query));
+        query_queue_.push(QueuedQuery{std::move(user_query), "", false});
     }
     query_cv_.notify_one();
 }
 
+void AudioAgentPipeline::SubmitUserQueryWithEnvelope(std::string user_query, std::string turn_envelope) {
+    if (user_query.empty()) return;
+    {
+        std::lock_guard<std::mutex> llock(latency_mtx_);
+        if (!turn_timing_active_) {
+            turn_submit_tp_ = std::chrono::steady_clock::now();
+            turn_timing_active_ = true;
+            first_token_recorded_ = false;
+            first_audio_recorded_ = false;
+        }
+    }
+    std::string confirmation;
+    PersonaSlot new_slot;
+    if (persona_mgr_.TryInterceptPersonaSwitch(user_query, confirmation, new_slot)) {
+        memory_.SetSystemPrompt(persona_mgr_.AssembleSystemPrompt());
+        memory_.AddTurn(user_query, confirmation);
+        SpeakDirect(confirmation, user_query);
+        if (observer_.on_persona_switched) {
+            observer_.on_persona_switched(new_slot.id, new_slot.name);
+        }
+        return;
+    }
+    auto arb = IntentArbiter::Arbitrate(user_query);
+    if (arb.status == ArbiterStatus::SLOT_MISSING) {
+        std::string clarification = "好的，请问具体是什么时间呢？";
+        if (arb.missing_slot == "phone_number") {
+            clarification = "请问您要拨打给哪位联系人或哪个电话号码呢？";
+        }
+        memory_.AddTurn(user_query, clarification);
+        SpeakDirect(clarification, user_query);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(query_mtx_);
+        query_queue_.push(QueuedQuery{std::move(user_query), std::move(turn_envelope), true});
+    }
+    query_cv_.notify_one();
+}
 size_t AudioAgentPipeline::GetSpeakerAvailableSamples() const {
     if (!spk_ring_buffer_) return 0;
     return spk_ring_buffer_->available_read();
@@ -359,9 +469,19 @@ size_t AudioAgentPipeline::GetSpeakerAvailableSamples() const {
 
 void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
     std::lock_guard<std::mutex> lock(cloud_turn_mtx_);
+    {
+        std::lock_guard<std::mutex> tlock(tts_mtx_);
+        std::queue<std::string> empty;
+        std::swap(tts_queue_, empty);
+    }
     abort_flag_.store(false, std::memory_order_release);
-    SetState(AgentState::THINKING);
-
+    {
+        std::lock_guard<std::mutex> llock(latency_mtx_);
+        turn_submit_tp_ = std::chrono::steady_clock::now();
+        turn_timing_active_ = true;
+        first_token_recorded_ = false;
+        first_audio_recorded_ = false;
+    }
     {
         std::lock_guard<std::mutex> lk(spoken_mtx_);
         spoken_text_accumulator_.clear();
@@ -369,7 +489,7 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
         turn_start_affect_ = GetLastAffectiveState();
     }
     cloud_assistant_response_.clear();
-
+    SetState(AgentState::THINKING);
     SentenceChunkerCallbacks callbacks;
     callbacks.on_sentence_ready = [this](const std::string& sentence) {
         watchdog_.Feed(); // 首句生成成功，喂狗！
@@ -414,6 +534,14 @@ void AudioAgentPipeline::StartCloudTurn(const std::string& user_query) {
 void AudioAgentPipeline::PushCloudToken(const std::string& token) {
     std::lock_guard<std::mutex> lock(cloud_turn_mtx_);
     if (IsBargeInAborted() || !cloud_chunker_) return;
+    if (!token.empty()) {
+        std::lock_guard<std::mutex> llock(latency_mtx_);
+        if (turn_timing_active_ && !first_token_recorded_) {
+            first_token_recorded_ = true;
+            last_latency_.asr_endpoint_to_first_token_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - turn_submit_tp_).count();
+        }
+    }
     cloud_chunker_->Push(token);
 }
 
@@ -546,6 +674,7 @@ void AudioAgentPipeline::PerceptionWorkerLoop() {
     BindThreadToLittleCores(2);
 
     std::vector<float> frame(VAD_FRAME_SIZE_SAMPLES, 0.0f);
+    int consecutive_barge_in_frames = 0;
 
     while (is_running_.load(std::memory_order_acquire)) {
         if (!mic_ring_buffer_ || !perception_engine_) {
@@ -560,21 +689,54 @@ void AudioAgentPipeline::PerceptionWorkerLoop() {
             continue;
         }
 
+        // 注入实时扬声器播放参考能量，驱动双讲回声残留抑制
+        if (audio_io_) {
+            perception_engine_->SetSpeakerReferenceRms(audio_io_->GetRecentSpeakerRms());
+        }
+
+        auto vad_t0 = std::chrono::steady_clock::now();
         bool voice_active = perception_engine_->AcceptAudioChunk(frame.data(), VAD_FRAME_SIZE_SAMPLES);
+        auto vad_t1 = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> llock(latency_mtx_);
+            last_latency_.vad_frame_us = std::chrono::duration<double, std::micro>(vad_t1 - vad_t0).count();
+            last_latency_.neural_vad_active = IsNeuralVadLoaded();
+            last_latency_.hardware_aec_active = IsHardwareAecActive();
+        }
+
         AgentState cur_state = state_.load(std::memory_order_acquire);
 
         if (voice_active) {
             if (cur_state == AgentState::THINKING || cur_state == AgentState::SPEAKING) {
-                // 助手说话中被用户插话打断！
-                TriggerBargeIn();
-            } else if (cur_state == AgentState::IDLE) {
-                if (!wake_word_enabled_.load(std::memory_order_relaxed)) {
+                // 连续多帧人声防抖确认（防键盘声、咳嗽、单帧残留回声误打断）
+                if (consecutive_barge_in_frames == 0) {
+                    std::lock_guard<std::mutex> llock(latency_mtx_);
+                    barge_in_onset_tp_ = vad_t0;
+                    barge_in_onset_active_ = true;
+                }
+                consecutive_barge_in_frames++;
+                int needed = barge_in_confirm_frames_.load(std::memory_order_acquire);
+                if (consecutive_barge_in_frames >= needed) {
+                    consecutive_barge_in_frames = 0;
+                    TriggerBargeIn();
+                    if (observer_.on_latency_metrics) {
+                        observer_.on_latency_metrics(GetLastLatencyMetrics());
+                    }
+                }
+            } else {
+                consecutive_barge_in_frames = 0;
+                if (cur_state == AgentState::IDLE && !wake_word_enabled_.load(std::memory_order_relaxed)) {
                     // 待命状态下若未启用唤醒词限制，检测到人声直接开始倾听
                     SetState(AgentState::LISTENING);
                 }
             }
+        } else {
+            if (consecutive_barge_in_frames > 0) {
+                consecutive_barge_in_frames = 0;
+                std::lock_guard<std::mutex> llock(latency_mtx_);
+                barge_in_onset_active_ = false;
+            }
         }
-
         if (cur_state == AgentState::IDLE && wake_word_enabled_.load(std::memory_order_relaxed)) {
             // 待机状态且启用了离线唤醒词检测：持续从 ASR 引擎获取识别文本，检测是否包含热词/唤醒词
             std::string partial = perception_engine_->GetRecognizedText(false);
@@ -599,6 +761,13 @@ void AudioAgentPipeline::PerceptionWorkerLoop() {
 
             // 检测到静音端点（约 320ms 连续静音，用户说话完毕）
             if (perception_engine_->IsEndpointDetected()) {
+                {
+                    std::lock_guard<std::mutex> llock(latency_mtx_);
+                    turn_submit_tp_ = std::chrono::steady_clock::now();
+                    turn_timing_active_ = true;
+                    first_token_recorded_ = false;
+                    first_audio_recorded_ = false;
+                }
                 std::string final_query = perception_engine_->GetRecognizedText(true);
                 perception_engine_->Reset();
 
@@ -632,7 +801,7 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
     BindThreadToBigCores(4);
 
     while (is_running_.load(std::memory_order_acquire)) {
-        std::string query;
+        QueuedQuery item;
         {
             std::unique_lock<std::mutex> lock(query_mtx_);
             query_cv_.wait(lock, [this]() {
@@ -640,9 +809,10 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
             });
 
             if (!is_running_.load(std::memory_order_acquire)) break;
-            query = std::move(query_queue_.front());
+            item = std::move(query_queue_.front());
             query_queue_.pop();
         }
+        std::string& query = item.query;
 
         abort_flag_.store(false, std::memory_order_release);
         SetState(AgentState::THINKING);
@@ -664,6 +834,14 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
         SentenceChunkerCallbacks callbacks;
         callbacks.on_sentence_ready = [this, &full_assistant_response](const std::string& sentence) {
             watchdog_.Feed(); // 首句生成成功，立即喂狗！
+            {
+                std::lock_guard<std::mutex> llock(latency_mtx_);
+                if (turn_timing_active_ && !first_token_recorded_) {
+                    first_token_recorded_ = true;
+                    last_latency_.asr_endpoint_to_first_token_ms =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - turn_submit_tp_).count();
+                }
+            }
             full_assistant_response += sentence;
             EnqueueTtsSentence(sentence);
         };
@@ -703,9 +881,10 @@ void AudioAgentPipeline::CognitionWorkerLoop() {
             EnqueueTtsSentence(TTFTWatchdog::GetFallbackResponsePrompt(), /*force=*/true);
         });
 
-        // 拼接 ChatML Prompt 并触发模型流式生成
-        std::string prompt = memory_.FormatPromptContext(query);
-
+        // 拼接 ChatML Prompt（若来自 Harness EDGE_SLM 四层路径则采用静态 Prefix + 瞬态 TurnEnvelope）
+        std::string prompt = item.cache_friendly
+            ? memory_.FormatPromptContextWithEnvelope(query, item.turn_envelope)
+            : memory_.FormatPromptContext(query);
         if (llm_engine_) {
             llm_engine_->ResponseStream(prompt, &llm_stream);
         }
@@ -811,6 +990,24 @@ void AudioAgentPipeline::ExpressionWorkerLoop() {
                     if (spk_ring_buffer_) {
                         spk_ring_buffer_->write(samples, count);
                     }
+                    bool emit_latency = false;
+                    AcousticLatencyMetrics snapshot;
+                    {
+                        std::lock_guard<std::mutex> llock(latency_mtx_);
+                        if (turn_timing_active_ && !first_audio_recorded_) {
+                            first_audio_recorded_ = true;
+                            turn_timing_active_ = false;
+                            last_latency_.asr_endpoint_to_first_audio_ms =
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - turn_submit_tp_).count();
+                            last_latency_.neural_vad_active = IsNeuralVadLoaded();
+                            last_latency_.hardware_aec_active = IsHardwareAecActive();
+                            snapshot = last_latency_;
+                            emit_latency = true;
+                        }
+                    }
+                    if (emit_latency && observer_.on_latency_metrics) {
+                        observer_.on_latency_metrics(snapshot);
+                    }
                     return 1;
                 }
             );
@@ -829,25 +1026,25 @@ void AudioAgentPipeline::ExpressionWorkerLoop() {
         }
 
         if (queue_empty && !IsBargeInAborted()) {
-#if defined(AUDIO_AGENT_USE_OBOE)
-            // 等待扬声器缓冲区内的剩余音频被声卡彻底消费完毕
-            while (spk_ring_buffer_ && spk_ring_buffer_->available_read() > 0 &&
-                   !IsBargeInAborted() && is_running_.load(std::memory_order_acquire) &&
-                   audio_io_ && audio_io_->IsRunning()) {
-                {
-                    std::lock_guard<std::mutex> lock(tts_mtx_);
-                    if (!tts_queue_.empty()) break;
+            const bool hardware_playing = audio_io_ && audio_io_->IsHardwareStreamsEnabled() && audio_io_->IsRunning();
+            if (hardware_playing) {
+                // 等待扬声器缓冲区内的剩余音频被硬件声卡（Oboe / macOS VoiceProcessingIO）彻底消费完毕
+                while (spk_ring_buffer_ && spk_ring_buffer_->available_read() > 0 &&
+                       !IsBargeInAborted() && is_running_.load(std::memory_order_acquire) &&
+                       audio_io_ && audio_io_->IsRunning()) {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_mtx_);
+                        if (!tts_queue_.empty()) break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
-            if (spk_ring_buffer_ && (!audio_io_ || !audio_io_->IsRunning())) {
+            if (spk_ring_buffer_ && (!hardware_playing || !audio_io_->IsRunning())) {
                 spk_ring_buffer_->clear();
             }
-#else
-            if (spk_ring_buffer_) {
-                spk_ring_buffer_->clear();
+            if (audio_io_) {
+                audio_io_->ClearSpeakerReference();
             }
-#endif
             if (!IsBargeInAborted() && state_.load(std::memory_order_acquire) == AgentState::SPEAKING) {
                 std::lock_guard<std::mutex> lock(tts_mtx_);
                 if (tts_queue_.empty()) {

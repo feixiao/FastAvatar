@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 	"avatar/internal/asr"
@@ -40,6 +39,8 @@ type App struct {
 	isExpanded        bool
 	lastVAD           time.Time
 	speakingStartTime time.Time
+	lastFinalTime     time.Time
+	turnFirstSpeech   bool
 }
 func (a *App) emitEvent(eventName string, data ...interface{}) {
 	if a.ctx != nil {
@@ -132,71 +133,19 @@ func NewApp() *App {
 		}
 	}
 
-	if cfg.TTS.Engine == "tiny_voca" {
-		tvSynth, err := tts.NewResidentTinyVocaSynthesizer(cfg.TTS.BinPath, cfg.TTS.ModelDir)
-		if err == nil {
-			tvSynth.SetVoice(activeVoice)
-			tvSynth.SetRate(activeRate)
-			synth = tvSynth
-			fmt.Println("[TTS] 已加载 Resident TinyVoca-zh 极速端侧语音合成引擎 (<30ms RTF)")
-		} else {
-			fmt.Printf("[TTS 警告] tiny_voca 引擎启动失败 (%v)，回退至备选方案\n", err)
+	// 统一使用自研蒸馏 TinyVoca TTS 模型（不再接入其他第三方 TTS 引擎）
+	tvSynth, err := tts.NewResidentTinyVocaSynthesizer(cfg.TTS.BinPath, cfg.TTS.ModelDir)
+	if err == nil {
+		tvSynth.SetVoice(activeVoice)
+		tvSynth.SetRate(activeRate)
+		if nativeMac, ok := asrEng.(*asr.NativeMacEngine); ok {
+			tvSynth.SetAudioPlayer(nativeMac)
+			fmt.Println("[声学闭环] 已将自研蒸馏 TinyVoca TTS 接入 avatar-asr VoiceProcessingIO 硬件 AEC 闭环")
 		}
-	}
-
-	if synth == nil && cfg.TTS.Engine == "sherpa_onnx" {
-		binPath := cfg.TTS.BinPath
-		if binPath == "" {
-			binPath = "bin/sherpa-onnx-offline-tts-play"
-		}
-		modelDir := cfg.TTS.ModelDir
-		if modelDir == "" || modelDir == "models/vits-zh-aishell3" {
-			if _, err := os.Stat("models/kokoro-int8-multi-lang-v1_0"); err == nil {
-				modelDir = "models/kokoro-int8-multi-lang-v1_0"
-			} else {
-				modelDir = "models/vits-zh-aishell3"
-			}
-		}
-		if _, err := os.Stat(modelDir); os.IsNotExist(err) {
-			if _, err := os.Stat("models/vits-zh-aishell3"); err == nil {
-				modelDir = "models/vits-zh-aishell3"
-			}
-		}
-		if _, err := os.Stat(binPath); err == nil {
-			sherpaSynth := tts.NewSherpaOnnxSynthesizer(binPath, modelDir, 45, activeRate)
-			sherpaSynth.SetVoice(activeVoice)
-			synth = sherpaSynth
-		} else {
-			// 优先检查已部署的 resident tiny-voca-zh 极速模型
-			tinyWeights := "/Users/fx/wk/github/tiny-voca-zh/weights/tiny-voca-zh.onnx"
-			if _, err := os.Stat(tinyWeights); err == nil {
-				tvSynth, err := tts.NewResidentTinyVocaSynthesizer("", "")
-				if err == nil {
-					tvSynth.SetVoice(activeVoice)
-					tvSynth.SetRate(activeRate)
-					synth = tvSynth
-					fmt.Println("[TTS] sherpa-onnx 可执行文件未就绪，自动平滑切换至 Resident TinyVoca-zh 极速合成引擎")
-				}
-			}
-			if synth == nil {
-				fmt.Printf("[TTS 警告] sherpa_onnx 可执行文件未就绪 (%s)，降级为 mac_say\n", binPath)
-				synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
-			}
-		}
-	}
-
-	if synth == nil {
-		if tvSynth, err := tts.NewResidentTinyVocaSynthesizer("", "models/tiny-voca-zh"); err == nil {
-			tvSynth.SetVoice(activeVoice)
-			tvSynth.SetRate(activeRate)
-			synth = tvSynth
-			fmt.Println("[TTS] 自动加载 Resident TinyVoca-zh 原生端侧语音合成引擎 (<30ms RTF)")
-		}
-	}
-
-	if synth == nil && cfg.TTS.Engine == "mac_say" {
-		synth = tts.NewMacSaySynthesizer(activeVoice, activeRate)
-	} else if synth == nil {
+		synth = tvSynth
+		fmt.Println("[TTS] 已加载自研蒸馏 Resident TinyVoca-zh 端侧语音合成引擎 (<30ms RTF)")
+	} else {
+		fmt.Printf("[TTS 警告] 自研蒸馏 TinyVoca 启动失败 (%v)，请检查 models/tiny-voca-zh/ 权重目录；当前以静音 Mock 兜底\n", err)
 		synth = tts.NewMockSynthesizer()
 	}
 	pipe := engine.NewPipeline(cfg, synth, vault, personaMgr, bondMgr)
@@ -236,6 +185,14 @@ func (a *App) startup(ctx context.Context) {
 		}
 		a.emitEvent("avatar:state", string(s))
 	}, func(speech string) {
+		a.mu.Lock()
+		if !a.lastFinalTime.IsZero() && !a.turnFirstSpeech {
+			a.turnFirstSpeech = true
+			ttftMs := float64(time.Since(a.lastFinalTime).Microseconds()) / 1000.0
+			fmt.Printf("[端到端遥测] ASR Final -> 首句播报 TTFT: %.1fms\n", ttftMs)
+			a.emitEvent("avatar:latency", map[string]interface{}{"ttft_ms": ttftMs})
+		}
+		a.mu.Unlock()
 		fmt.Printf("[伴侣播报] %s\n", speech)
 		a.emitEvent("avatar:speech", speech)
 	}, func(slot persona.PersonaSlot) {
@@ -287,6 +244,10 @@ func (a *App) startup(ctx context.Context) {
 			a.emitEvent("avatar:speech_partial", partial)
 			a.emitEvent("avatar:state", "listening")
 		}, func(final string) {
+			a.mu.Lock()
+			a.lastFinalTime = time.Now()
+			a.turnFirstSpeech = false
+			a.mu.Unlock()
 			fmt.Printf("[听到输入] %s\n", final)
 			a.emitEvent("avatar:speech_final", final)
 			a.emitEvent("avatar:state", "thinking")
@@ -331,6 +292,18 @@ func (a *App) startup(ctx context.Context) {
 				a.emitEvent("avatar:state", s)
 			}
 		})
+		if nativeMac, ok := a.asrEngine.(*asr.NativeMacEngine); ok {
+			nativeMac.SetBargeInCallback(func(text string, tsMs int64, muteMs float64) {
+				t0 := time.Now()
+				a.pipeline.Interrupt()
+				interruptMs := float64(time.Since(t0).Microseconds()) / 1000.0
+				fmt.Printf("[声学打断] Confirmed Barge-in (text=%q, native_mute=%.2fms, pipeline_interrupt=%.2fms)\n", text, muteMs, interruptMs)
+				a.emitEvent("avatar:latency", map[string]interface{}{
+					"barge_in_mute_ms":      muteMs,
+					"barge_in_interrupt_ms": interruptMs,
+				})
+			})
+		}
 
 		go func() {
 			if err := a.asrEngine.Start(ctx); err != nil {

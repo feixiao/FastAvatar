@@ -12,7 +12,8 @@ struct SherpaOnnxOnlineRecognizer;
 struct SherpaOnnxOnlineStream;
 struct SherpaOnnxOnlineRecognizerResult;
 struct SherpaOnnxOnlineRecognizerConfig;
-
+struct SherpaOnnxVoiceActivityDetector;
+struct SherpaOnnxVadModelConfig;
 namespace audio_agent {
 
 /**
@@ -42,28 +43,46 @@ public:
     void NotifyBargeIn() override;
     std::shared_ptr<EmotionPerceptor> GetEmotionPerceptor() const { return emotion_perceptor_; }
 
+    bool LoadVadModel(const std::string& vad_model_path, float threshold = 0.5f) override;
+    bool IsNeuralVadLoaded() const override { return is_vad_loaded_.load(std::memory_order_acquire); }
+    void SetSpeakerReferenceRms(float ref_rms) override {
+        speaker_ref_rms_.store(ref_rms, std::memory_order_release);
+    }
+    float GetLastVadScore() const override {
+        return last_vad_score_.load(std::memory_order_acquire);
+    }
+
 private:
     bool InitSherpaSymbols();
     void UnloadModel();
     bool LoadZipformerModel(const std::string& dir_path);
+    void UnloadVadModel();
+    bool EvaluateDspSpeechVad(const float* samples, int32_t count, float& out_score);
 
 private:
     void* lib_handle_{nullptr};
     const SherpaOnnxOnlineRecognizer* recognizer_{nullptr};
     const SherpaOnnxOnlineStream* stream_{nullptr};
 
+    const SherpaOnnxVoiceActivityDetector* vad_{nullptr};
     std::string model_dir_;
     std::atomic<bool> is_model_loaded_{false};
     std::atomic<bool> endpoint_detected_{false};
+    std::atomic<bool> is_vad_loaded_{false};
+    std::atomic<float> speaker_ref_rms_{0.0f};
+    std::atomic<float> last_vad_score_{0.0f};
 
     // 线程安全互斥锁保护解码与文本获取
     mutable std::mutex recognizer_mtx_;
 
-    // 兜底能量 VAD 状态变量
+    // 多特征 DSP 语音活动检测状态变量（零依赖回退：300-3400Hz 带通 + ZCR + 峰均比 + 双讲抑制）
     bool in_speech_{false};
     int speech_frames_{0};
     int silence_frames_{0};
     float noise_floor_{0.008f};
+    float hp_prev_x_{0.0f};
+    float hp_prev_y_{0.0f};
+    float lp_prev_y_{0.0f};
     std::string manual_text_;
     std::string last_partial_text_;
 
@@ -80,6 +99,12 @@ private:
     void (*fn_destroy_result_)(const SherpaOnnxOnlineRecognizerResult*){nullptr};
     int32_t (*fn_is_endpoint_)(const SherpaOnnxOnlineRecognizer*, const SherpaOnnxOnlineStream*){nullptr};
     void (*fn_reset_)(const SherpaOnnxOnlineRecognizer*, const SherpaOnnxOnlineStream*){nullptr};
+    const SherpaOnnxVoiceActivityDetector* (*fn_create_vad_)(const SherpaOnnxVadModelConfig*, float){nullptr};
+    void (*fn_destroy_vad_)(const SherpaOnnxVoiceActivityDetector*){nullptr};
+    void (*fn_vad_accept_waveform_)(const SherpaOnnxVoiceActivityDetector*, const float*, int32_t){nullptr};
+    int32_t (*fn_vad_detected_)(const SherpaOnnxVoiceActivityDetector*){nullptr};
+    void (*fn_vad_reset_)(const SherpaOnnxVoiceActivityDetector*){nullptr};
+    void (*fn_vad_clear_)(const SherpaOnnxVoiceActivityDetector*){nullptr};
 };
 
 } // namespace audio_agent

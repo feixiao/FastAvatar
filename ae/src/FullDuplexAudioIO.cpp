@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 
 namespace audio_agent {
 
@@ -70,6 +72,210 @@ static void MacAudioOutputCallback(
     if (self->IsRunning()) {
         AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, nullptr);
     }
+}
+
+OSStatus FullDuplexAudioIO::MacVpInputCallback(
+    void* inRefCon,
+    AudioUnitRenderActionFlags* ioActionFlags,
+    const AudioTimeStamp* inTimeStamp,
+    UInt32 inBusNumber,
+    UInt32 inNumberFrames,
+    AudioBufferList* /*ioData*/
+) {
+    auto* self = static_cast<FullDuplexAudioIO*>(inRefCon);
+    if (!self || !self->vp_unit_ || !self->IsRunning() || inNumberFrames == 0) {
+        return noErr;
+    }
+    UInt32 frames = inNumberFrames;
+    if (frames > static_cast<UInt32>(self->vp_input_scratch_.size())) {
+        frames = static_cast<UInt32>(self->vp_input_scratch_.size());
+    }
+    AudioBufferList bufList{};
+    bufList.mNumberBuffers = 1;
+    bufList.mBuffers[0].mNumberChannels = 1;
+    bufList.mBuffers[0].mDataByteSize = frames * sizeof(float);
+    bufList.mBuffers[0].mData = self->vp_input_scratch_.data();
+
+    OSStatus st = AudioUnitRender(self->vp_unit_, ioActionFlags, inTimeStamp, inBusNumber, frames, &bufList);
+    if (st == noErr && frames > 0) {
+        self->ProcessMockInputFrames(self->vp_input_scratch_.data(), static_cast<int32_t>(frames));
+    }
+    return st;
+}
+
+OSStatus FullDuplexAudioIO::MacVpOutputCallback(
+    void* inRefCon,
+    AudioUnitRenderActionFlags* /*ioActionFlags*/,
+    const AudioTimeStamp* /*inTimeStamp*/,
+    UInt32 /*inBusNumber*/,
+    UInt32 inNumberFrames,
+    AudioBufferList* ioData
+) {
+    auto* self = static_cast<FullDuplexAudioIO*>(inRefCon);
+    if (!ioData || ioData->mNumberBuffers == 0) {
+        return noErr;
+    }
+    auto* out = static_cast<float*>(ioData->mBuffers[0].mData);
+    if (!out) return noErr;
+    if (!self || !self->IsRunning()) {
+        std::fill_n(out, inNumberFrames, 0.0f);
+        return noErr;
+    }
+
+    if (self->spk_sample_rate_ == self->mic_sample_rate_) {
+        self->ProcessMockOutputFrames(out, static_cast<int32_t>(inNumberFrames));
+    } else {
+        // VoiceProcessingIO runs both buses at mic_sample_rate_ (16kHz) for phase-locked AEC;
+        // linearly resample TTS PCM from spk_sample_rate_ (24kHz) into out with zero heap allocation.
+        const double ratio = static_cast<double>(self->spk_sample_rate_) / static_cast<double>(self->mic_sample_rate_);
+        size_t src_frames = static_cast<size_t>(std::ceil(static_cast<double>(inNumberFrames) * ratio));
+        if (src_frames > self->vp_output_scratch_.size()) {
+            src_frames = self->vp_output_scratch_.size();
+        }
+        self->ProcessMockOutputFrames(self->vp_output_scratch_.data(), static_cast<int32_t>(src_frames));
+        if (src_frames > 0) {
+            for (UInt32 i = 0; i < inNumberFrames; ++i) {
+                double pos = static_cast<double>(i) * ratio;
+                size_t idx = static_cast<size_t>(pos);
+                if (idx >= src_frames) idx = src_frames - 1;
+                size_t next = (idx + 1 < src_frames) ? (idx + 1) : idx;
+                float frac = static_cast<float>(pos - static_cast<double>(idx));
+                out[i] = self->vp_output_scratch_[idx] * (1.0f - frac) + self->vp_output_scratch_[next] * frac;
+            }
+        } else {
+            std::fill_n(out, inNumberFrames, 0.0f);
+        }
+    }
+
+    for (UInt32 b = 1; b < ioData->mNumberBuffers; ++b) {
+        if (ioData->mBuffers[b].mData && ioData->mBuffers[b].mDataByteSize >= inNumberFrames * sizeof(float)) {
+            std::copy_n(out, inNumberFrames, static_cast<float*>(ioData->mBuffers[b].mData));
+        }
+    }
+    return noErr;
+}
+
+bool FullDuplexAudioIO::StartMacVoiceProcessingIO() {
+    AudioComponentDescription desc{};
+    desc.componentType = kAudioUnitType_Output;
+    desc.componentSubType = kAudioUnitSubType_VoiceProcessingIO;
+    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+
+    AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
+    if (!comp) return false;
+
+    if (AudioComponentInstanceNew(comp, &vp_unit_) != noErr || !vp_unit_) {
+        vp_unit_ = nullptr;
+        return false;
+    }
+
+    // Enable Bus 1 Input (mic) & Bus 0 Output (speaker) on the same VoiceProcessingIO unit
+    // so CoreAudio hardware/DSP AEC uses Bus 0 playback as exact echo reference.
+    UInt32 enableIO = 1;
+    OSStatus st = AudioUnitSetProperty(vp_unit_, kAudioOutputUnitProperty_EnableIO,
+                                       kAudioUnitScope_Input, 1, &enableIO, sizeof(enableIO));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO EnableIO(in) failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+    st = AudioUnitSetProperty(vp_unit_, kAudioOutputUnitProperty_EnableIO,
+                              kAudioUnitScope_Output, 0, &enableIO, sizeof(enableIO));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO EnableIO(out) failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    // Explicitly ensure voice processing (AEC/NS/AGC) is NOT bypassed
+    UInt32 bypassVP = 0;
+    AudioUnitSetProperty(vp_unit_, kAUVoiceIOProperty_BypassVoiceProcessing,
+                         kAudioUnitScope_Global, 0, &bypassVP, sizeof(bypassVP));
+
+    AudioStreamBasicDescription inFmt{};
+    inFmt.mSampleRate = mic_sample_rate_;
+    inFmt.mFormatID = kAudioFormatLinearPCM;
+    inFmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
+    inFmt.mFramesPerPacket = 1;
+    inFmt.mChannelsPerFrame = 1;
+    inFmt.mBitsPerChannel = 32;
+    inFmt.mBytesPerPacket = sizeof(float);
+    inFmt.mBytesPerFrame = sizeof(float);
+
+    // macOS VoiceProcessingIO requires matching client sample rate on both buses for AEC alignment.
+    AudioStreamBasicDescription outFmt = inFmt;
+
+    // Client side of Bus 1 output = mic frames delivered to our input callback
+    // Client side of Bus 0 input = speaker frames provided by our render callback
+    st = AudioUnitSetProperty(vp_unit_, kAudioUnitProperty_StreamFormat,
+                              kAudioUnitScope_Output, 1, &inFmt, sizeof(inFmt));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO StreamFormat(in) failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+    st = AudioUnitSetProperty(vp_unit_, kAudioUnitProperty_StreamFormat,
+                              kAudioUnitScope_Input, 0, &outFmt, sizeof(outFmt));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO StreamFormat(out) failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    vp_input_scratch_.assign(4096, 0.0f);
+    vp_output_scratch_.assign(8192, 0.0f);
+
+    // On macOS VoiceProcessingIO / AUHAL, SetInputCallback lives on Global scope, element 0
+    AURenderCallbackStruct inCb{};
+    inCb.inputProc = MacVpInputCallback;
+    inCb.inputProcRefCon = this;
+    st = AudioUnitSetProperty(vp_unit_, kAudioOutputUnitProperty_SetInputCallback,
+                              kAudioUnitScope_Global, 0, &inCb, sizeof(inCb));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO SetInputCallback failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    AURenderCallbackStruct outCb{};
+    outCb.inputProc = MacVpOutputCallback;
+    outCb.inputProcRefCon = this;
+    st = AudioUnitSetProperty(vp_unit_, kAudioUnitProperty_SetRenderCallback,
+                              kAudioUnitScope_Input, 0, &outCb, sizeof(outCb));
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO SetRenderCallback failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    st = AudioUnitInitialize(vp_unit_);
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO Initialize failed: %d\n", static_cast<int>(st));
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    is_running_.store(true, std::memory_order_release);
+    st = AudioOutputUnitStart(vp_unit_);
+    if (st != noErr) {
+        std::fprintf(stderr, "[FullDuplexAudioIO] VoiceProcessingIO Start failed: %d\n", static_cast<int>(st));
+        is_running_.store(false, std::memory_order_release);
+        StopMacVoiceProcessingIO();
+        return false;
+    }
+
+    hardware_aec_active_.store(true, std::memory_order_release);
+    return true;
+}
+
+void FullDuplexAudioIO::StopMacVoiceProcessingIO() {
+    if (vp_unit_) {
+        AudioOutputUnitStop(vp_unit_);
+        AudioUnitUninitialize(vp_unit_);
+        AudioComponentInstanceDispose(vp_unit_);
+        vp_unit_ = nullptr;
+    }
+    hardware_aec_active_.store(false, std::memory_order_release);
 }
 #endif
 
@@ -148,7 +354,14 @@ bool FullDuplexAudioIO::StartStreams() {
         }
         return false;
     }
+    hardware_aec_active_.store(true, std::memory_order_release);
 #elif defined(__APPLE__)
+    // Prefer single-unit VoiceProcessingIO for closed-loop hardware DSP AEC.
+    // Fallback to AudioQueue only if VoiceProcessingIO is unavailable (e.g. headless/virtual audio device).
+    if (StartMacVoiceProcessingIO()) {
+        return true;
+    }
+
     AudioStreamBasicDescription inFmt{};
     inFmt.mSampleRate = mic_sample_rate_;
     inFmt.mFormatID = kAudioFormatLinearPCM;
@@ -211,6 +424,7 @@ void FullDuplexAudioIO::StopStreams() {
         output_stream_.reset();
     }
 #elif defined(__APPLE__)
+    StopMacVoiceProcessingIO();
     if (input_queue_) {
         AudioQueueStop(input_queue_, true);
         AudioQueueDispose(input_queue_, true);
@@ -223,6 +437,8 @@ void FullDuplexAudioIO::StopStreams() {
     }
 #endif
 
+    hardware_aec_active_.store(false, std::memory_order_release);
+    recent_speaker_rms_.store(0.0f, std::memory_order_release);
     if (spk_ring_buffer_) {
         spk_ring_buffer_->clear();
     }
@@ -293,6 +509,7 @@ oboe::DataCallbackResult FullDuplexAudioIO::onAudioReady(
             if (read_count < static_cast<size_t>(numFrames)) {
                 std::fill(float_ptr + read_count, float_ptr + numFrames, 0.0f);
             }
+            UpdateSpeakerReferenceRms(float_ptr, static_cast<size_t>(numFrames));
         } else {
             // 双声道输出：从单声道环形缓冲区读取后，复制至 L/R 两侧声道
             float mono_buf[1024];
@@ -304,6 +521,7 @@ oboe::DataCallbackResult FullDuplexAudioIO::onAudioReady(
             if (read_count < static_cast<size_t>(count)) {
                 std::fill(mono_buf + read_count, mono_buf + count, 0.0f);
             }
+            UpdateSpeakerReferenceRms(mono_buf, static_cast<size_t>(count));
             for (int32_t i = 0; i < count; ++i) {
                 float sample = mono_buf[i];
                 for (int32_t c = 0; c < channelCount; ++c) {
@@ -350,8 +568,27 @@ void FullDuplexAudioIO::ProcessMockOutputFrames(float* data, int32_t numFrames) 
     if (read_count < static_cast<size_t>(numFrames)) {
         std::fill(data + read_count, data + numFrames, 0.0f);
     }
+    UpdateSpeakerReferenceRms(data, static_cast<size_t>(numFrames));
 }
 #endif
+
+void FullDuplexAudioIO::UpdateSpeakerReferenceRms(const float* samples, size_t count) {
+    if (!samples || count == 0) {
+        recent_speaker_rms_.store(0.0f, std::memory_order_release);
+        return;
+    }
+    double sum_sq = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        sum_sq += static_cast<double>(samples[i]) * static_cast<double>(samples[i]);
+    }
+    float frame_rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(count)));
+    float prev = recent_speaker_rms_.load(std::memory_order_relaxed);
+    // Fast attack on playback start, smooth release across acoustic room decay (~60ms)
+    float alpha = (frame_rms > prev) ? 0.7f : 0.35f;
+    float next = prev * (1.0f - alpha) + frame_rms * alpha;
+    if (next < 1e-4f) next = 0.0f;
+    recent_speaker_rms_.store(next, std::memory_order_release);
+}
 
 size_t FullDuplexAudioIO::SimulateMicInput(const float* data, size_t count) {
     if (!mic_ring_buffer_) return 0;
@@ -360,7 +597,9 @@ size_t FullDuplexAudioIO::SimulateMicInput(const float* data, size_t count) {
 
 size_t FullDuplexAudioIO::SimulateSpeakerOutput(float* dest, size_t count) {
     if (!spk_ring_buffer_) return 0;
-    return spk_ring_buffer_->read(dest, count);
+    size_t got = spk_ring_buffer_->read(dest, count);
+    UpdateSpeakerReferenceRms(dest, got);
+    return got;
 }
 
 } // namespace audio_agent
