@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,20 +13,42 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Server implements the Skill Registry HTTP API.
-type Server struct {
-	storageDir  string
-	packagesDir string
-	indexFile   string
-	mu          sync.RWMutex
-	skills      map[string]*SkillPackage
+const maxSkillUploadBytes = 16 << 20 // 16 MiB max upload size
+
+var (
+	validSkillNameRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	validSkillVersionRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,31}$`)
+)
+
+func isSafeSkillSegment(val string, re *regexp.Regexp) bool {
+	if val == "" || strings.Contains(val, "..") || strings.ContainsAny(val, `/\`) {
+		return false
+	}
+	return re.MatchString(val)
 }
 
+// Server implements the Skill Registry HTTP API.
+type Server struct {
+	storageDir   string
+	packagesDir  string
+	indexFile    string
+	publishToken string
+	mu           sync.RWMutex
+	skills       map[string]*SkillPackage
+}
+
+// SetPublishToken sets an optional bearer token required to publish skills.
+func (s *Server) SetPublishToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.publishToken = token
+}
 // NewServer initializes a Skill Registry server with local filesystem persistence.
 func NewServer(storageDir string) (*Server, error) {
 	if storageDir == "" {
@@ -157,8 +180,11 @@ func (s *Server) handleSkillItem(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-
 	skillName := parts[0]
+	if !isSafeSkillSegment(skillName, validSkillNameRe) {
+		http.Error(w, "invalid skill name", http.StatusBadRequest)
+		return
+	}
 
 	if len(parts) == 1 {
 		// GET /api/v1/skills/{name}
@@ -203,6 +229,12 @@ func (s *Server) handleSkillItem(w http.ResponseWriter, r *http.Request) {
 			version = pkg.LatestVersion
 		}
 
+		if !isSafeSkillSegment(version, validSkillVersionRe) {
+			s.mu.RUnlock()
+			http.Error(w, "invalid skill version", http.StatusBadRequest)
+			return
+		}
+
 		meta, hasVer := pkg.Versions[version]
 		s.mu.RUnlock()
 
@@ -212,7 +244,12 @@ func (s *Server) handleSkillItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		pkgFileName := fmt.Sprintf("%s-%s.tar.gz", skillName, version)
-		pkgFilePath := filepath.Join(s.packagesDir, pkgFileName)
+		pkgFilePath := filepath.Clean(filepath.Join(s.packagesDir, pkgFileName))
+		cleanBase := filepath.Clean(s.packagesDir) + string(filepath.Separator)
+		if !strings.HasPrefix(pkgFilePath, cleanBase) {
+			http.Error(w, "invalid package path", http.StatusBadRequest)
+			return
+		}
 
 		tarData, err := os.ReadFile(pkgFilePath)
 		if err != nil {
@@ -239,15 +276,29 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.mu.RLock()
+	expectedToken := s.publishToken
+	s.mu.RUnlock()
+	if expectedToken != "" {
+		authHeader := r.Header.Get("Authorization")
+		provided := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if !strings.HasPrefix(authHeader, "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) != 1 {
+			http.Error(w, "unauthorized skill publish", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxSkillUploadBytes)
+
 	// Read multipart form file or raw body
 	var archiveBytes []byte
 	var err error
 
 	contentType := r.Header.Get("Content-Type")
 	if strings.HasPrefix(contentType, "multipart/form-data") {
-		err = r.ParseMultipartForm(32 << 20) // 32MB max
+		err = r.ParseMultipartForm(maxSkillUploadBytes)
 		if err != nil {
-			http.Error(w, "invalid multipart form", http.StatusBadRequest)
+			http.Error(w, "invalid or oversized multipart form", http.StatusBadRequest)
 			return
 		}
 		file, _, err := r.FormFile("package")
@@ -256,15 +307,15 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		archiveBytes, err = io.ReadAll(file)
+		archiveBytes, err = io.ReadAll(io.LimitReader(file, maxSkillUploadBytes+1))
 		if err != nil {
 			http.Error(w, "failed to read uploaded file", http.StatusBadRequest)
 			return
 		}
 	} else {
-		archiveBytes, err = io.ReadAll(r.Body)
+		archiveBytes, err = io.ReadAll(io.LimitReader(r.Body, maxSkillUploadBytes+1))
 		if err != nil {
-			http.Error(w, "failed to read archive body", http.StatusBadRequest)
+			http.Error(w, "failed to read archive body", http.StatusRequestEntityTooLarge)
 			return
 		}
 	}
@@ -273,11 +324,19 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty package payload", http.StatusBadRequest)
 		return
 	}
+	if len(archiveBytes) > maxSkillUploadBytes {
+		http.Error(w, "package payload exceeds maximum size", http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	// Validate tarball and extract SKILL.md
 	meta, err := extractAndValidateSkillMD(archiveBytes)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("invalid skill package: %v", err), http.StatusBadRequest)
+		return
+	}
+	if !isSafeSkillSegment(meta.Name, validSkillNameRe) || !isSafeSkillSegment(meta.Version, validSkillVersionRe) {
+		http.Error(w, "invalid skill name or version in SKILL.md", http.StatusBadRequest)
 		return
 	}
 
@@ -292,13 +351,16 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 	// Store archive to packages/
 	pkgFileName := fmt.Sprintf("%s-%s.tar.gz", meta.Name, meta.Version)
-	pkgFilePath := filepath.Join(s.packagesDir, pkgFileName)
+	pkgFilePath := filepath.Clean(filepath.Join(s.packagesDir, pkgFileName))
+	cleanBase := filepath.Clean(s.packagesDir) + string(filepath.Separator)
+	if !strings.HasPrefix(pkgFilePath, cleanBase) {
+		http.Error(w, "invalid target package path", http.StatusBadRequest)
+		return
+	}
 	if err := os.WriteFile(pkgFilePath, archiveBytes, 0644); err != nil {
 		http.Error(w, fmt.Sprintf("failed to save package: %v", err), http.StatusInternalServerError)
 		return
 	}
-
-	// Update index
 	s.mu.Lock()
 	pkg, exists := s.skills[meta.Name]
 	if !exists {

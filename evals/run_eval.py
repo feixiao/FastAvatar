@@ -169,7 +169,30 @@ def call_llm_api_judge(api_url: str, api_key: str, model: str, tc: dict, ai_repl
         print(f"⚠️  LLM Judge API 调用失败: {e}，自动降级为内置规则裁判")
         return mock_judge(tc, ai_reply)
 
-def query_fastavatar(target_url: str, session_id: str, message: str, persona: str) -> tuple:
+def acquire_session_token(target_url: str) -> tuple:
+    """向网关申请评估会话 Bearer Token"""
+    base_url = target_url.split("/api/v1/")[0] if "/api/v1/" in target_url else target_url.rstrip("/")
+    auth_url = f"{base_url}/api/v1/auth/token"
+    payload = {
+        "user_id": "eval_runner",
+        "device_id": "eval_runner_node",
+        "client_type": "eval",
+        "cloud_consent": True
+    }
+    req = urllib.request.Request(
+        auth_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("session_id", ""), data.get("token", "")
+    except Exception:
+        return "", ""
+
+def query_fastavatar(target_url: str, session_id: str, message: str, persona: str, token: str = "") -> tuple:
     """向 FastAvatar 网关发送对话请求"""
     payload = {
         "session_id": session_id,
@@ -181,6 +204,8 @@ def query_fastavatar(target_url: str, session_id: str, message: str, persona: st
         "stream": False
     }
     headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(target_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     t0 = time.time()
     try:
@@ -196,6 +221,7 @@ def main():
     parser = argparse.ArgumentParser(description="FastAvatar 黄金评测集与自动化跑分门禁")
     parser.add_argument("--dataset", default="evals/golden_dataset.json", help="黄金评测集文件路径")
     parser.add_argument("--target-url", default="http://127.0.0.1:8088/api/v1/chat", help="FastAvatar 对话接口地址")
+    parser.add_argument("--token", default=os.getenv("AVATAR_BEARER_TOKEN", ""), help="网关鉴权 Bearer Token (留空时自动握手申请)")
     parser.add_argument("--judge-api-url", default=os.getenv("JUDGE_API_URL", "https://api.openai.com/v1/chat/completions"))
     parser.add_argument("--judge-api-key", default=os.getenv("JUDGE_API_KEY", ""))
     parser.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "gpt-4o"))
@@ -218,13 +244,17 @@ def main():
     print(f"  用例总数: {len(dataset)} 条 | 判定门禁: 均分 ≥ 4.5 & 红线违规 = 0")
     print("=" * 72 + "\n")
 
+    eval_session_id = ""
+    eval_token = args.token
+    if not args.mock_avatar and not eval_token:
+        eval_session_id, eval_token = acquire_session_token(args.target_url)
+
     results = []
     total_score = 0
     redline_violations = 0
     markdown_violations = 0
     total_latency = 0
     bad_cases = []
-
     for idx, tc in enumerate(dataset, 1):
         user_input = tc["user_input"]
         persona = tc.get("persona", "companion")
@@ -276,7 +306,8 @@ def main():
             latency_ms = 45
             err = None
         else:
-            ai_reply, latency_ms, err = query_fastavatar(args.target_url, f"eval_sess_{idx}", user_input, persona)
+            sess_id = eval_session_id or f"eval_sess_{idx}"
+            ai_reply, latency_ms, err = query_fastavatar(args.target_url, sess_id, user_input, persona, eval_token)
             if err:
                 # 若服务端未启动且未指定 mock，自动 fallback
                 print(f"⚠️  网关通信异常 ({err})，临时切换为本地响应模拟")

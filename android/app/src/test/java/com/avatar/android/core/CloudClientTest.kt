@@ -2,6 +2,7 @@ package com.avatar.android.core
 
 import com.avatar.android.core.cloud.CloudClient
 import com.avatar.android.core.cloud.CloudConnectionState
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -117,10 +118,53 @@ class CloudClientTest {
         assertTrue(client.isAudioMuted)
 
         val recordedRequest = mockServer.takeRequest() // auth token request
+        assertEquals("/api/v1/auth/token", recordedRequest.path)
         val interruptReq = mockServer.takeRequest() // interrupt request
         assertEquals("/api/v1/session/interrupt", interruptReq.path)
+        assertEquals("Bearer tok", interruptReq.getHeader("Authorization"))
         val body = interruptReq.body.readUtf8()
         assertTrue(body.contains("room_interrupt"))
         assertTrue(body.contains("turn_active"))
+    }
+
+    @Test
+    fun testStreamChatMessage_GatewayMode_SendsBearerAndStreamsChunks() = runBlocking {
+        mockServer.enqueue(
+            MockResponse().setResponseCode(200).setBody("""
+                {
+                    "session_id": "room_stream",
+                    "room_name": "room_stream",
+                    "token": "bearer_tok_xyz",
+                    "expires_in_seconds": 300
+                }
+            """.trimIndent())
+        )
+        client.acquireSessionToken(cloudConsent = true)
+
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"turn_id\":\"turn_s1\",\"chunk\":\"你好，\"}\n\n" +
+                    "data: {\"turn_id\":\"turn_s1\",\"chunk\":\"Pixel 10！\"}\n\n" +
+                    "data: {\"turn_id\":\"turn_s1\",\"done\":true,\"latency_ms\":42}\n\n"
+                )
+        )
+
+        val chunks = client.streamChatMessage(
+            turnId = "turn_s1",
+            message = "测试流式",
+            persona = "companion"
+        ).toList()
+
+        assertEquals(listOf("你好，", "Pixel 10！"), chunks)
+
+        mockServer.takeRequest() // token request
+        val chatReq = mockServer.takeRequest()
+        assertEquals("/api/v1/chat", chatReq.path)
+        assertEquals("Bearer bearer_tok_xyz", chatReq.getHeader("Authorization"))
+        val reqBody = chatReq.body.readUtf8()
+        assertTrue(reqBody.contains("\"stream\":true"))
     }
 }

@@ -169,6 +169,7 @@ func (c *Client) FinishTurn(turnID string) {
 func (c *Client) InterruptActiveTurn(ctx context.Context, turnID, reason string) error {
 	c.mu.Lock()
 	room := c.currentRoom
+	token := c.currentToken
 	if turnID == "" {
 		turnID = c.activeTurnID
 	}
@@ -193,6 +194,9 @@ func (c *Client) InterruptActiveTurn(ctx context.Context, turnID, reason string)
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -200,6 +204,10 @@ func (c *Client) InterruptActiveTurn(ctx context.Context, turnID, reason string)
 		return fmt.Errorf("interrupt signal failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("interrupt signal rejected with status %d", resp.StatusCode)
+	}
 
 	fmt.Printf("[云端打断] 【走云端】云端网关已成功接收并响应打断信令 (HTTP %d)\n", resp.StatusCode)
 	return nil
@@ -209,6 +217,7 @@ func (c *Client) InterruptActiveTurn(ctx context.Context, turnID, reason string)
 func (c *Client) CloseSession(ctx context.Context) error {
 	c.mu.Lock()
 	room := c.currentRoom
+	token := c.currentToken
 	c.currentRoom = ""
 	c.currentToken = ""
 	c.activeTurnID = ""
@@ -231,6 +240,9 @@ func (c *Client) CloseSession(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -238,6 +250,10 @@ func (c *Client) CloseSession(ctx context.Context) error {
 		return fmt.Errorf("close signal failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("close signal rejected with status %d", resp.StatusCode)
+	}
 
 	fmt.Printf("[云端会话] 【走云端】会话已正常关闭 (HTTP %d)\n", resp.StatusCode)
 	return nil

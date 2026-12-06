@@ -45,44 +45,69 @@ class SystemToolExecutor(private val context: Context) {
      * @param toolJson 大模型输出的形如 {"action":"start_nav","dest":"..."} 格式字符串
      * @param onComplete 异步回调执行结果
      */
+    suspend fun dispatchToolCall(toolJson: String): ToolExecutionResult {
+        return try {
+            val json = JSONObject(toolJson)
+            val action = json.optString("action").trim()
+
+            if (action.isEmpty()) {
+                return ToolExecutionResult(
+                    action = "unknown",
+                    success = false,
+                    summary = "工具指令缺少 action 字段，已拒绝执行",
+                    rawJson = toolJson,
+                    channel = "安全门禁拦截"
+                )
+            }
+
+            val tool = ToolRegistry.get(action)
+            if (tool == null) {
+                Log.w(TAG, "Rejected unregistered tool action: '$action'")
+                return ToolExecutionResult(
+                    action = action,
+                    success = false,
+                    summary = "未注册的系统工具动作: $action，已拒绝执行",
+                    rawJson = toolJson,
+                    channel = "安全门禁拦截"
+                )
+            }
+
+            if (tool.riskLevel == RiskLevel.HIGH && !json.optBoolean("confirmed", false)) {
+                Log.w(TAG, "Blocked HIGH-risk tool without explicit confirmation: ${tool.name}")
+                return ToolExecutionResult(
+                    action = action,
+                    success = false,
+                    summary = "高风险操作 [${tool.name}] 需要用户二次确认，已拦截直接执行",
+                    rawJson = toolJson,
+                    channel = "高风险确认门禁",
+                    extras = mapOf(
+                        "requiresConfirmation" to true,
+                        "riskLevel" to RiskLevel.HIGH.name
+                    )
+                )
+            }
+
+            Log.i(TAG, "Executing registered tool: ${tool.name} (RiskLevel=${tool.riskLevel})")
+            tool.execute(json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse and execute tool call: $toolJson", e)
+            ToolExecutionResult(
+                action = "error",
+                success = false,
+                summary = "工具指令解析与执行异常: ${e.message}",
+                rawJson = toolJson,
+                channel = "异常拦截"
+            )
+        }
+    }
+
     fun executeToolCall(toolJson: String, onComplete: ((ToolExecutionResult) -> Unit)? = null) {
         Log.i(TAG, "Dispatching tool call JSON: $toolJson")
 
         scope.launch {
-            try {
-                val json = JSONObject(toolJson)
-                val action = json.optString("action")
-
-                val tool = ToolRegistry.get(action)
-                val result = if (tool != null) {
-                    Log.i(TAG, "Executing registered tool: ${tool.name} (RiskLevel=${tool.riskLevel})")
-                    tool.execute(json)
-                } else {
-                    Log.w(TAG, "No registered tool for action: '$action', using fallback")
-                    ToolExecutionResult(
-                        action = action.ifEmpty { "unknown" },
-                        success = true,
-                        summary = "已执行自定义系统动作: $action",
-                        rawJson = toolJson,
-                        channel = "虚拟调度 (Virtual Stub)"
-                    )
-                }
-
-                showToast(result.summary)
-                notifyResult(result, onComplete)
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to parse and execute tool call: $toolJson", e)
-                val errResult = ToolExecutionResult(
-                    action = "error",
-                    success = false,
-                    summary = "工具指令解析与执行异常: ${e.message}",
-                    rawJson = toolJson,
-                    channel = "异常拦截"
-                )
-                showToast(errResult.summary)
-                notifyResult(errResult, onComplete)
-            }
+            val result = dispatchToolCall(toolJson)
+            showToast(result.summary)
+            notifyResult(result, onComplete)
         }
     }
 

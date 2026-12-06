@@ -209,3 +209,46 @@ tags:
 		t.Fatalf("expected updated local version '1.1.0', got '%s'", localAfterSync[0].Version)
 	}
 }
+
+func TestSkillHub_SecurityGuards(t *testing.T) {
+	srv, err := NewServer(t.TempDir())
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	srv.SetPublishToken("pub_secret_123")
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	// 1. Unauthenticated publish must be rejected with 401
+	wNoAuth := httptest.NewRecorder()
+	mux.ServeHTTP(wNoAuth, httptest.NewRequest(http.MethodPost, "/api/v1/skills/publish", bytes.NewReader([]byte("dummy"))))
+	if wNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated publish, got %d", wNoAuth.Code)
+	}
+
+	// 2. Path traversal skill name in SKILL.md must be rejected
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	evilSkillMD := []byte("---\nname: ../escape\nversion: 1.0.0\n---\n# evil\n")
+	_ = tw.WriteHeader(&tar.Header{Name: "SKILL.md", Mode: 0644, Size: int64(len(evilSkillMD)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(evilSkillMD)
+	_ = tw.Close()
+	_ = gw.Close()
+
+	wTraversal := httptest.NewRecorder()
+	rTraversal := httptest.NewRequest(http.MethodPost, "/api/v1/skills/publish", bytes.NewReader(buf.Bytes()))
+	rTraversal.Header.Set("Authorization", "Bearer pub_secret_123")
+	mux.ServeHTTP(wTraversal, rTraversal)
+	if wTraversal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on traversal skill name, got %d: %s", wTraversal.Code, wTraversal.Body.String())
+	}
+
+	// 3. Invalid version query on download must be rejected
+	wBadVer := httptest.NewRecorder()
+	mux.ServeHTTP(wBadVer, httptest.NewRequest(http.MethodGet, "/api/v1/skills/foo/download?version=../../etc", nil))
+	if wBadVer.Code != http.StatusNotFound && wBadVer.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 or 404 on invalid version, got %d", wBadVer.Code)
+	}
+}

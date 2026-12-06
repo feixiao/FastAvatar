@@ -21,9 +21,12 @@ class CloudClient(
     val clientType: String = "pixel_10",
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
+    private val streamHttpClient: OkHttpClient = httpClient.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val lock = Any()
@@ -162,23 +165,35 @@ class CloudClient(
             }
         }
 
-        // 2. 默认向云端网关发起 /api/v1/chat
+        // 2. 默认向云端网关发起 /api/v1/chat (携带 Bearer Token)
+        val room: String
+        val token: String
+        synchronized(lock) {
+            room = currentRoom
+            token = currentToken
+        }
         val bodyObj = ChatTurnRequest(
-            sessionId = currentRoom.ifBlank { "sess_${deviceId}" },
+            sessionId = room.ifBlank { "sess_${deviceId}" },
             turnId = turnId,
             userId = userId,
             deviceId = deviceId,
             message = message,
-            persona = persona
+            persona = persona,
+            stream = false
         )
         val bodyJson = gson.toJson(bodyObj)
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$serverUrl/api/v1/chat")
             .post(bodyJson.toRequestBody(jsonMediaType))
-            .build()
+        if (token.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer $token")
+        }
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (response.code == 401) {
+                    synchronized(lock) { currentToken = "" }
+                }
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException("Server /api/v1/chat failed with status ${response.code}"))
                 }
@@ -237,37 +252,86 @@ class CloudClient(
                 reqBuilder.addHeader("Authorization", "Bearer $customLlmKey")
             }
 
-            val response = httpClient.newCall(reqBuilder.build()).execute()
-            if (!response.isSuccessful) {
-                throw IOException("LLM streaming failed with status ${response.code}")
-            }
+            streamHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("LLM streaming failed with status ${response.code}")
+                }
 
-            response.body?.source()?.let { source ->
-                while (!source.exhausted()) {
-                    val line = source.readUtf8Line() ?: break
-                    if (line.startsWith("data: ")) {
-                        val data = line.removePrefix("data: ").trim()
-                        if (data == "[DONE]") break
-                        try {
-                            val root = gson.fromJson(data, JsonObject::class.java)
-                            val choices = root.getAsJsonArray("choices")
-                            val delta = choices?.get(0)?.asJsonObject?.getAsJsonObject("delta")
-                            val content = delta?.get("content")?.asString
-                            if (!content.isNullOrEmpty()) {
-                                emit(content)
+                response.body?.source()?.let { source ->
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (line.startsWith("data:")) {
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]") break
+                            try {
+                                val root = gson.fromJson(data, JsonObject::class.java)
+                                val choices = root.getAsJsonArray("choices")
+                                val delta = choices?.get(0)?.asJsonObject?.getAsJsonObject("delta")
+                                val content = delta?.get("content")?.asString
+                                if (!content.isNullOrEmpty()) {
+                                    emit(content)
+                                }
+                            } catch (_: Exception) {
                             }
-                        } catch (_: Exception) {
                         }
                     }
                 }
             }
         } else {
-            // 云端标准接口非流式降级为单次 emit
-            val result = sendChatMessage(turnId, message, persona)
-            if (result.isSuccess) {
-                emit(result.getOrThrow())
-            } else {
-                throw result.exceptionOrNull() ?: IOException("Failed to send chat message")
+            // 云端网关真实 SSE 流式对话通道 (/api/v1/chat, stream=true)
+            val room: String
+            val token: String
+            synchronized(lock) {
+                room = currentRoom
+                token = currentToken
+            }
+            val bodyObj = ChatTurnRequest(
+                sessionId = room.ifBlank { "sess_${deviceId}" },
+                turnId = turnId,
+                userId = userId,
+                deviceId = deviceId,
+                message = message,
+                persona = persona,
+                stream = true
+            )
+            val reqBuilder = Request.Builder()
+                .url("$serverUrl/api/v1/chat")
+                .addHeader("Accept", "text/event-stream")
+                .post(gson.toJson(bodyObj).toRequestBody(jsonMediaType))
+            if (token.isNotBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $token")
+            }
+
+            streamHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (response.code == 401) {
+                    synchronized(lock) { currentToken = "" }
+                }
+                if (!response.isSuccessful) {
+                    throw IOException("Gateway streaming failed with status ${response.code}")
+                }
+
+                response.body?.source()?.let { source ->
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isEmpty()) continue
+                        if (data == "[DONE]") break
+                        try {
+                            val payload = gson.fromJson(data, StreamChunkPayload::class.java)
+                            if (!payload.error.isNullOrEmpty()) {
+                                throw IOException("Gateway stream error: ${payload.error}")
+                            }
+                            if (!payload.chunk.isNullOrEmpty()) {
+                                emit(payload.chunk)
+                            }
+                            if (payload.done) break
+                        } catch (e: IOException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -292,8 +356,10 @@ class CloudClient(
 
     suspend fun interruptActiveTurn(turnId: String, reason: String = "barge_in"): Result<Unit> = withContext(Dispatchers.IO) {
         val room: String
+        val token: String
         synchronized(lock) {
             room = currentRoom
+            token = currentToken
             activeTurnId = ""
             isAudioMuted = true // Mute audio instantly (< 50ms)
         }
@@ -308,13 +374,15 @@ class CloudClient(
             reason = reason
         )
         val bodyJson = gson.toJson(bodyObj)
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$serverUrl/api/v1/session/interrupt")
             .post(bodyJson.toRequestBody(jsonMediaType))
-            .build()
+        if (token.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer $token")
+        }
 
         try {
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException("Interrupt request failed with status ${response.code}"))
                 }
@@ -327,8 +395,10 @@ class CloudClient(
 
     suspend fun closeSession(): Result<Unit> = withContext(Dispatchers.IO) {
         val room: String
+        val token: String
         synchronized(lock) {
             room = currentRoom
+            token = currentToken
             currentRoom = ""
             currentToken = ""
             activeTurnId = ""
@@ -342,13 +412,18 @@ class CloudClient(
 
         val bodyObj = CloseSessionRequest(sessionId = room)
         val bodyJson = gson.toJson(bodyObj)
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("$serverUrl/api/v1/session/close")
             .post(bodyJson.toRequestBody(jsonMediaType))
-            .build()
+        if (token.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer $token")
+        }
 
         try {
-            httpClient.newCall(request).execute().use {
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IOException("Close session failed with status ${response.code}"))
+                }
                 Result.success(Unit)
             }
         } catch (e: Exception) {

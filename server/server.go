@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"avatar/internal/llm"
 	"avatar/pkg/skillhub"
@@ -69,8 +71,17 @@ type ActiveSession struct {
 	UpdatedAt  time.Time
 }
 // CloudServer implements the minimal MVP realtime orchestration service.
+const (
+	maxEventsLog      = 2000
+	defaultSessionTTL = 10 * time.Minute
+	maxChatBodyBytes  = 1 << 20
+	maxCtrlBodyBytes  = 64 << 10
+)
+
 type CloudServer struct {
 	tokenService      *TokenService
+	adminToken        string
+	sessionTTL        time.Duration
 	mu                sync.RWMutex
 	sessions          map[string]*ActiveSession
 	eventsLog         []ServerEvent // In-memory audit telemetry for PRD verification
@@ -89,12 +100,34 @@ type CloudServer struct {
 func NewCloudServer(tokenService *TokenService) *CloudServer {
 	return &CloudServer{
 		tokenService:      tokenService,
+		sessionTTL:        defaultSessionTTL,
 		sessions:          make(map[string]*ActiveSession),
 		deviceDailyCounts: make(map[string]int),
 		quotaConfig: QuotaConfig{
 			MaxDailyRequestsPerDevice: 0, // 默认无限制
 			GlobalTokenBudgetLimit:    0,
 		},
+	}
+}
+
+// SetAdminToken sets the bearer token required for administrative audit endpoints.
+func (s *CloudServer) SetAdminToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.adminToken = token
+}
+
+// Close cancels all in-flight turns and clears ephemeral session state during shutdown.
+func (s *CloudServer) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sess := range s.sessions {
+		if sess.CancelFunc != nil {
+			sess.CancelFunc()
+			sess.CancelFunc = nil
+		}
+		sess.State = SessionStateClosed
+		delete(s.sessions, id)
 	}
 }
 
@@ -171,22 +204,92 @@ func (s *CloudServer) Routes() http.Handler {
 	return mux
 }
 
+func extractBearerToken(r *http.Request, bodyToken string) string {
+	authHeader := r.Header.Get("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	}
+	return strings.TrimSpace(bodyToken)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, errCode, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error":   errCode,
+		"message": message,
+	})
+}
+
+func (s *CloudServer) authorizeSession(r *http.Request, sessionID, bodyToken string) (*TokenClaims, int, string, string) {
+	if s.tokenService == nil {
+		return nil, 0, "", ""
+	}
+	tokenStr := extractBearerToken(r, bodyToken)
+	claims, err := s.tokenService.ValidateToken(tokenStr)
+	if err != nil {
+		return nil, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("鉴权失败: %v。请在请求头携带有效 Authorization: Bearer <token>", err)
+	}
+	if sessionID != "" && claims.SessionID != sessionID {
+		return nil, http.StatusForbidden, "FORBIDDEN", "session_id 与令牌声明不匹配"
+	}
+	return claims, 0, "", ""
+}
+
+func (s *CloudServer) cleanupExpiredLocked(now time.Time) {
+	ttl := s.sessionTTL
+	if ttl <= 0 {
+		ttl = defaultSessionTTL
+	}
+	for id, sess := range s.sessions {
+		if sess.ActiveTurn == "" && now.Sub(sess.UpdatedAt) > ttl {
+			delete(s.sessions, id)
+		}
+	}
+	todayPrefix := now.Format("2006-01-02") + ":"
+	for key := range s.deviceDailyCounts {
+		if !strings.HasPrefix(key, todayPrefix) {
+			delete(s.deviceDailyCounts, key)
+		}
+	}
+}
+
 func (s *CloudServer) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.mu.RLock()
+	expectedAdmin := s.adminToken
+	s.mu.RUnlock()
+
+	provided := extractBearerToken(r, "")
+	if provided == "" {
+		provided = strings.TrimSpace(r.Header.Get("X-Admin-Token"))
+	}
+	if expectedAdmin == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expectedAdmin)) != 1 {
+		writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "需要有效管理员令牌访问审计接口")
+		return
+	}
+
 	s.mu.RLock()
 	tokens := s.totalTokensUsed
 	quota := s.quotaConfig
 	history := make([]ShadowComparison, len(s.shadowHistory))
 	copy(history, s.shadowHistory)
 	eventsCount := len(s.eventsLog)
+	activeSessions := len(s.sessions)
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"total_tokens_consumed": tokens,
-		"quota_config":           quota,
-		"events_count":           eventsCount,
-		"shadow_history_count":   len(history),
-		"shadow_history":         history,
+		"quota_config":          quota,
+		"events_count":          eventsCount,
+		"active_sessions":       activeSessions,
+		"shadow_history_count":  len(history),
+		"shadow_history":        history,
 	})
 }
 
@@ -201,6 +304,7 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxCtrlBodyBytes)
 	var req TokenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -222,8 +326,10 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := time.Now()
 	// Register ephemeral session
 	s.mu.Lock()
+	s.cleanupExpiredLocked(now)
 	sess := &ActiveSession{
 		SessionID: res.RoomName,
 		Token:     res.Token,
@@ -231,8 +337,8 @@ func (s *CloudServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		DeviceID:  req.DeviceID,
 		Platform:  req.ClientType,
 		State:     SessionStateReady,
-		StartedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		StartedAt: now,
+		UpdatedAt: now,
 	}
 	s.sessions[res.RoomName] = sess
 	s.mu.Unlock()
@@ -279,46 +385,37 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatBodyBytes)
 	var req ChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	// 0. 严格校验鉴权 Token (Bearer Token / session Token)
-	authHeader := r.Header.Get("Authorization")
-	var tokenStr string
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
-	} else if req.Token != "" {
-		tokenStr = req.Token
+	// 0. 严格校验鉴权 Token 与会话/设备归属 (禁止通过 session_id 反查绕过)
+	claims, status, errCode, errMsg := s.authorizeSession(r, req.SessionID, req.Token)
+	if status != 0 {
+		writeJSONError(w, status, errCode, errMsg)
+		return
 	}
-	if tokenStr == "" && req.SessionID != "" {
-		s.mu.Lock()
-		if sess, exists := s.sessions[req.SessionID]; exists && sess.Token != "" {
-			tokenStr = sess.Token
-		}
-		s.mu.Unlock()
-	}
-	if s.tokenService != nil {
-		if _, err := s.tokenService.ValidateToken(tokenStr); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error":   "UNAUTHORIZED",
-				"message": fmt.Sprintf("鉴权失败: %v。请在请求头携带有效 Authorization: Bearer <token>", err),
-			})
+	trustedDeviceID := req.DeviceID
+	if claims != nil {
+		if (req.UserID != "" && req.UserID != claims.UserID) || (req.DeviceID != "" && req.DeviceID != claims.DeviceID) {
+			writeJSONError(w, http.StatusForbidden, "FORBIDDEN", "user_id 或 device_id 与令牌声明不匹配")
 			return
 		}
+		trustedDeviceID = claims.DeviceID
 	}
 
 	start := time.Now()
 	turnCtx, turnCancel := context.WithCancel(r.Context())
 	defer turnCancel()
-	// 1. 检查日调用配额 (Daily Quota Guardrail)
-	todayKey := time.Now().Format("2006-01-02") + ":" + req.DeviceID
+
+	// 1. 检查日调用配额 (使用已验签 claims.DeviceID 防止篡改请求体绕过)
+	todayKey := start.Format("2006-01-02") + ":" + trustedDeviceID
 	s.mu.Lock()
-	if s.quotaConfig.MaxDailyRequestsPerDevice > 0 && req.DeviceID != "" {
+	s.cleanupExpiredLocked(start)
+	if s.quotaConfig.MaxDailyRequestsPerDevice > 0 && trustedDeviceID != "" {
 		if s.deviceDailyCounts[todayKey] >= s.quotaConfig.MaxDailyRequestsPerDevice {
 			s.mu.Unlock()
 			http.Error(w, `{"error":"DAILY_QUOTA_EXCEEDED","message":"今日免费对话配额已达上限，请明日再试。"}`, http.StatusTooManyRequests)
@@ -333,15 +430,13 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"TOKEN_BUDGET_EXCEEDED","message":"系统云端推理资源已达预算熔断上限，已启动保护机制。"}`, http.StatusServiceUnavailable)
 		return
 	}
-	s.mu.Unlock()
 
 	// Update session state if session exists
-	s.mu.Lock()
 	if sess, exists := s.sessions[req.SessionID]; exists {
 		sess.State = SessionStateProcessing
 		sess.ActiveTurn = req.TurnID
 		sess.CancelFunc = turnCancel
-		sess.UpdatedAt = time.Now()
+		sess.UpdatedAt = start
 	}
 	s.mu.Unlock()
 
@@ -359,20 +454,34 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "keep-alive")
 
 		var fullReply strings.Builder
-		err := s.streamReply(turnCtx, req, func(token string) error {
+		firstToken := true
+		usage, err := s.streamReplyWithUsage(turnCtx, req, func(token string) error {
+			fullReply.WriteString(token)
+			if firstToken {
+				firstToken = false
+				s.mu.Lock()
+				if sess, exists := s.sessions[req.SessionID]; exists && sess.ActiveTurn == req.TurnID {
+					sess.State = SessionStateStreaming
+					sess.UpdatedAt = time.Now()
+				}
+				s.mu.Unlock()
+			}
 			chunkPayload, _ := json.Marshal(StreamChunk{
 				TurnID: req.TurnID,
 				Chunk:  token,
 			})
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+			if _, wErr := fmt.Fprintf(w, "data: %s\n\n", chunkPayload); wErr != nil {
+				return wErr
+			}
 			flusher.Flush()
 			return nil
 		})
 
 		latency := time.Since(start).Milliseconds()
-		if err != nil && fullReply.Len() == 0 {
-			// Fallback on total failure before any token sent
+		// 仅在非用户取消且尚未输出任何 token 时才下发兜底话术
+		if err != nil && fullReply.Len() == 0 && turnCtx.Err() == nil {
 			fallback := s.getFallbackReply(req.Message, req.Persona)
+			fullReply.WriteString(fallback)
 			chunkPayload, _ := json.Marshal(StreamChunk{
 				TurnID: req.TurnID,
 				Chunk:  fallback,
@@ -389,19 +498,18 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", donePayload)
 		flusher.Flush()
 
-		// 记录估算 Token 并异步触发影子模式双跑
-		estTokens := int64(fullReply.Len()/2 + 10)
-		s.recordTokenUsageAndShadow(req.TurnID, req.Message, req.Persona, fullReply.String(), latency, estTokens)
+		replyText := fullReply.String()
+		estTokens := estimateTurnTokens(usage, req.Message, replyText)
+		s.recordTokenUsageAndShadow(req.TurnID, req.Message, req.Persona, replyText, latency, estTokens)
 
 		s.finishTurnSession(req.SessionID, req.TurnID, latency, err)
 		return
 	}
 
-	reply, err := s.generateReply(turnCtx, req)
+	reply, usage, err := s.generateReplyWithUsage(turnCtx, req)
 	latency := time.Since(start).Milliseconds()
 
-	// 记录估算 Token 并异步触发影子模式双跑
-	estTokens := int64(len(reply)/2 + 10)
+	estTokens := estimateTurnTokens(usage, req.Message, reply)
 	s.recordTokenUsageAndShadow(req.TurnID, req.Message, req.Persona, reply, latency, estTokens)
 
 	s.finishTurnSession(req.SessionID, req.TurnID, latency, err)
@@ -414,9 +522,18 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func estimateTurnTokens(usage llm.TokenUsage, prompt, reply string) int64 {
+	if usage.TotalTokens > 0 {
+		return int64(usage.TotalTokens)
+	}
+	promptRunes := utf8.RuneCountInString(prompt)
+	replyRunes := utf8.RuneCountInString(reply)
+	return int64((promptRunes+replyRunes)/2 + 10)
+}
+
 func (s *CloudServer) finishTurnSession(sessionID, turnID string, latency int64, err error) {
 	s.mu.Lock()
-	if sess, exists := s.sessions[sessionID]; exists {
+	if sess, exists := s.sessions[sessionID]; exists && (sess.ActiveTurn == "" || sess.ActiveTurn == turnID) {
 		sess.State = SessionStateReady
 		sess.ActiveTurn = ""
 		sess.CancelFunc = nil
@@ -440,6 +557,11 @@ func (s *CloudServer) finishTurnSession(sessionID, turnID string, latency int64,
 }
 
 func (s *CloudServer) streamReply(ctx context.Context, req ChatRequest, onToken func(string) error) error {
+	_, err := s.streamReplyWithUsage(ctx, req, onToken)
+	return err
+}
+
+func (s *CloudServer) streamReplyWithUsage(ctx context.Context, req ChatRequest, onToken func(string) error) (llm.TokenUsage, error) {
 	s.mu.RLock()
 	client := s.llmClient
 	model := s.llmModel
@@ -447,7 +569,7 @@ func (s *CloudServer) streamReply(ctx context.Context, req ChatRequest, onToken 
 
 	if client == nil {
 		fallback := s.getFallbackReply(req.Message, req.Persona)
-		return onToken(fallback)
+		return llm.TokenUsage{}, onToken(fallback)
 	}
 
 	if model == "" {
@@ -478,22 +600,27 @@ func (s *CloudServer) streamReply(ctx context.Context, req ChatRequest, onToken 
 		Temperature: 0.7,
 	}
 
-	return client.StreamChat(ctx, chatReq, onToken)
+	return client.StreamChatWithUsage(ctx, chatReq, onToken)
 }
 
 func (s *CloudServer) generateReply(ctx context.Context, req ChatRequest) (string, error) {
+	reply, _, err := s.generateReplyWithUsage(ctx, req)
+	return reply, err
+}
+
+func (s *CloudServer) generateReplyWithUsage(ctx context.Context, req ChatRequest) (string, llm.TokenUsage, error) {
 	var builder strings.Builder
-	err := s.streamReply(ctx, req, func(token string) error {
+	usage, err := s.streamReplyWithUsage(ctx, req, func(token string) error {
 		builder.WriteString(token)
 		return nil
 	})
 	if err != nil {
-		if builder.Len() > 0 {
-			return builder.String(), err
+		if builder.Len() > 0 || ctx.Err() != nil {
+			return builder.String(), usage, err
 		}
-		return s.getFallbackReply(req.Message, req.Persona), err
+		return s.getFallbackReply(req.Message, req.Persona), usage, err
 	}
-	return builder.String(), nil
+	return builder.String(), usage, nil
 }
 
 func getPersonaPrompt(persona string) string {
@@ -580,6 +707,7 @@ type InterruptRequest struct {
 	SessionID string `json:"session_id"`
 	TurnID    string `json:"turn_id"`
 	Reason    string `json:"reason"`
+	Token     string `json:"token,omitempty"`
 }
 
 func (s *CloudServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
@@ -588,9 +716,15 @@ func (s *CloudServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxCtrlBodyBytes)
 	var req InterruptRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	if _, status, errCode, errMsg := s.authorizeSession(r, req.SessionID, req.Token); status != 0 {
+		writeJSONError(w, status, errCode, errMsg)
 		return
 	}
 
@@ -612,13 +746,14 @@ func (s *CloudServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	sess.ActiveTurn = ""
 	sess.State = SessionStateReady
 	sess.UpdatedAt = time.Now()
+	platform := sess.Platform
 	s.mu.Unlock()
 
 	s.recordEvent(ServerEvent{
 		EventName: "cloud_turn_cancelled",
 		SessionID: req.SessionID,
 		TurnID:    req.TurnID,
-		Platform:  sess.Platform,
+		Platform:  platform,
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -627,6 +762,7 @@ func (s *CloudServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 
 type CloseRequest struct {
 	SessionID string `json:"session_id"`
+	Token     string `json:"token,omitempty"`
 }
 
 func (s *CloudServer) handleClose(w http.ResponseWriter, r *http.Request) {
@@ -635,15 +771,27 @@ func (s *CloudServer) handleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxCtrlBodyBytes)
 	var req CloseRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 
+	if _, status, errCode, errMsg := s.authorizeSession(r, req.SessionID, req.Token); status != 0 {
+		writeJSONError(w, status, errCode, errMsg)
+		return
+	}
+
 	s.mu.Lock()
 	sess, exists := s.sessions[req.SessionID]
+	var platform string
 	if exists {
+		if sess.CancelFunc != nil {
+			sess.CancelFunc()
+			sess.CancelFunc = nil
+		}
+		platform = sess.Platform
 		sess.State = SessionStateClosed
 		delete(s.sessions, req.SessionID) // Purge ephemeral memory
 	}
@@ -653,7 +801,7 @@ func (s *CloudServer) handleClose(w http.ResponseWriter, r *http.Request) {
 		s.recordEvent(ServerEvent{
 			EventName: "cloud_session_closed",
 			SessionID: req.SessionID,
-			Platform:  sess.Platform,
+			Platform:  platform,
 		})
 	}
 
@@ -666,6 +814,9 @@ func (s *CloudServer) recordEvent(ev ServerEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.eventsLog = append(s.eventsLog, ev)
+	if len(s.eventsLog) > maxEventsLog {
+		s.eventsLog = s.eventsLog[len(s.eventsLog)-maxEventsLog:]
+	}
 }
 
 // GetTelemetryEvents returns recorded telemetry for test assertions.

@@ -270,9 +270,12 @@ class SessionStateMachine(
                             response = simulateCloudResponse,
                             latencyMs = elapsed
                         )
-                    } else if (customLlmUrl.isNotBlank()) {
-                        // 流式 Token 接收 + 标点切句极速首音播放
+                    } else {
+                        // 流式 Token 接收 + 标点切句极速首音播放 (兼容自定义端点与自建 Go 网关)
                         try {
+                            if (customLlmUrl.isBlank() && cloudClient.currentToken.isBlank()) {
+                                cloudClient.acquireSessionToken(isCloudConsented).getOrThrow()
+                            }
                             _state.value = SessionState.CLOUD_TURN
                             cloudClient.startTurn(turnId)
                             val streamChunker = SentenceChunker()
@@ -356,46 +359,6 @@ class SessionStateMachine(
                                 latencyMs = elapsed
                             )
                         }
-                    } else {
-                        // 2. 标准云端调用或本地伴生兜底
-                        val remoteResult = cloudClient.sendChatMessage(
-                            turnId = turnId,
-                            message = text,
-                            persona = activePersona,
-                            customLlmUrl = customLlmUrl,
-                            customLlmKey = customLlmKey,
-                            customLlmModel = customLlmModel
-                        )
-
-                        val cloudReply = if (remoteResult.isSuccess) {
-                            remoteResult.getOrThrow()
-                        } else {
-                            LocalCompanionEngine.generateResponse(
-                                userInput = text,
-                                persona = activePersona,
-                                memoryVault = memoryVault
-                            )
-                        }
-
-                        _state.value = SessionState.CLOUD_TURN
-                        cloudClient.startTurn(turnId)
-
-                        val elapsed = System.currentTimeMillis() - startTime
-                        diagnosticLogger.logEvent("client_turn_completed", mapOf(
-                            "route" to "CLOUD_CHAT",
-                            "latency_ms" to elapsed,
-                            "result" to "success"
-                        ))
-
-                        cloudClient.finishTurn(turnId)
-
-                        playAndEmitResult(
-                            turnId = turnId,
-                            userText = text,
-                            target = dispatchResult.target,
-                            response = cloudReply,
-                            latencyMs = elapsed
-                        )
                     }
                 }
             }

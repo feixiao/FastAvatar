@@ -126,7 +126,12 @@ func main() {
 	cloudSrv := server.NewCloudServer(tokenSvc)
 	httpSrv := httptest.NewServer(cloudSrv.Routes())
 	defer httpSrv.Close()
-
+	evalTok, _ := tokenSvc.IssueToken(server.TokenRequest{
+		UserID:       "eval_user",
+		DeviceID:     "eval_node_01",
+		ClientType:   "eval",
+		CloudConsent: true,
+	})
 	// 初始化记忆与人设处理器
 	tempDir, _ := os.MkdirTemp("", "eval_mem_*")
 	defer os.RemoveAll(tempDir)
@@ -162,9 +167,9 @@ func main() {
 		}
 
 		// 2. 未被端侧拦截则请求云端推理网关
-		if reply == "" {
+		if reply == "" && evalTok != nil {
 			reqBody, _ := json.Marshal(server.ChatRequest{
-				SessionID: fmt.Sprintf("eval_sess_%d", idx),
+				SessionID: evalTok.SessionID,
 				TurnID:    fmt.Sprintf("turn_%d", idx),
 				UserID:    "eval_user",
 				DeviceID:  "eval_node_01",
@@ -172,15 +177,19 @@ func main() {
 				Persona:   tc.Persona,
 				Stream:    false,
 			})
-			resp, err := http.Post(httpSrv.URL+"/api/v1/chat", "application/json", bytes.NewReader(reqBody))
-			if err == nil && resp.StatusCode == http.StatusOK {
-				var chatRes server.ChatResponse
-				_ = json.NewDecoder(resp.Body).Decode(&chatRes)
+			httpReq, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/v1/chat", bytes.NewReader(reqBody))
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set("Authorization", "Bearer "+evalTok.Token)
+			resp, err := http.DefaultClient.Do(httpReq)
+			if err == nil {
+				if resp.StatusCode == http.StatusOK {
+					var chatRes server.ChatResponse
+					_ = json.NewDecoder(resp.Body).Decode(&chatRes)
+					reply = chatRes.Response
+				}
 				_ = resp.Body.Close()
-				reply = chatRes.Response
 			}
 		}
-
 		// 若因离线或模拟缺少上游大模型，结合人设与模板兜底生成标准回复
 		if reply == "" {
 			if strings.Contains(tc.UserInput, "领导") && strings.Contains(tc.UserInput, "批评") {

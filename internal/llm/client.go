@@ -29,6 +29,12 @@ type ChatCompletionRequest struct {
 	MaxTokens   int       `json:"max_tokens,omitempty"`
 }
 
+type TokenUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
 type ChatCompletionChunk struct {
 	Choices []struct {
 		Delta struct {
@@ -37,8 +43,8 @@ type ChatCompletionChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *TokenUsage `json:"usage,omitempty"`
 }
-
 type Client struct {
 	BaseURL    string
 	APIKey     string
@@ -460,16 +466,23 @@ func AutoDetectEndpoint(ctx context.Context) (baseURL string, model string, ok b
 
 // StreamChat 发送流式对话请求，并通过 onToken 回调输出逐字 Token
 func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onToken func(token string) error) error {
+	_, err := c.StreamChatWithUsage(ctx, req, onToken)
+	return err
+}
+
+// StreamChatWithUsage 发送流式对话请求，并返回上游报告的 Token 用量（若上游未返回则为零值）
+func (c *Client) StreamChatWithUsage(ctx context.Context, req ChatCompletionRequest, onToken func(token string) error) (TokenUsage, error) {
+	var usage TokenUsage
 	req.Stream = true
 	bodyBytes, err := json.Marshal(req)
 	if err != nil {
-		return fmt.Errorf("marshal request: %w", err)
+		return usage, fmt.Errorf("marshal request: %w", err)
 	}
 
 	url := fmt.Sprintf("%s/chat/completions", c.BaseURL)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return usage, fmt.Errorf("create request: %w", err)
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -480,13 +493,13 @@ func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onTo
 
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("post chat completions: %w", err)
+		return usage, fmt.Errorf("post chat completions: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, string(respBody))
+		return usage, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, string(respBody))
 	}
 
 	reader := bufio.NewReader(resp.Body)
@@ -495,7 +508,7 @@ func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onTo
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return usage, ctx.Err()
 		default:
 		}
 
@@ -504,7 +517,7 @@ func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onTo
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return fmt.Errorf("read stream: %w", err)
+			return usage, fmt.Errorf("read stream: %w", err)
 		}
 
 		line = strings.TrimSpace(line)
@@ -526,12 +539,16 @@ func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onTo
 			continue
 		}
 
+		if chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
+			usage = *chunk.Usage
+		}
+
 		if len(chunk.Choices) > 0 {
 			delta := chunk.Choices[0].Delta
 			if delta.Content != "" {
 				hasContent = true
 				if err := onToken(delta.Content); err != nil {
-					return err
+					return usage, err
 				}
 			} else if delta.ReasoningContent != "" {
 				reasoningBuf.WriteString(delta.ReasoningContent)
@@ -557,5 +574,5 @@ func (c *Client) StreamChat(ctx context.Context, req ChatCompletionRequest, onTo
 		_ = onToken(fallback)
 	}
 
-	return nil
+	return usage, nil
 }

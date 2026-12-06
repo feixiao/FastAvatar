@@ -106,21 +106,24 @@ func TestServer_InterruptAndCloseLifecycle(t *testing.T) {
 		Reason:    "LOCAL_VAD_BARGE_IN",
 	})
 	wInterrupt := httptest.NewRecorder()
-	handler.ServeHTTP(wInterrupt, httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(interruptBody)))
+	rInterrupt := httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(interruptBody))
+	rInterrupt.Header.Set("Authorization", "Bearer "+tokenRes.Token)
+	handler.ServeHTTP(wInterrupt, rInterrupt)
 
 	if wInterrupt.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK for interrupt, got %d", wInterrupt.Code)
+		t.Fatalf("expected 200 OK for interrupt, got %d: %s", wInterrupt.Code, wInterrupt.Body.String())
 	}
 
 	// 3. Close session purges ephemeral context
 	closeBody, _ := json.Marshal(CloseRequest{SessionID: room})
 	wClose := httptest.NewRecorder()
-	handler.ServeHTTP(wClose, httptest.NewRequest(http.MethodPost, "/api/v1/session/close", bytes.NewReader(closeBody)))
+	rClose := httptest.NewRequest(http.MethodPost, "/api/v1/session/close", bytes.NewReader(closeBody))
+	rClose.Header.Set("Authorization", "Bearer "+tokenRes.Token)
+	handler.ServeHTTP(wClose, rClose)
 
 	if wClose.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK for close, got %d", wClose.Code)
+		t.Fatalf("expected 200 OK for close, got %d: %s", wClose.Code, wClose.Body.String())
 	}
-
 	srv.mu.RLock()
 	_, stillExists := srv.sessions[room]
 	srv.mu.RUnlock()
@@ -320,12 +323,14 @@ func TestServer_InterruptCancelsActiveTurn(t *testing.T) {
 			SessionID: room,
 			TurnID:    "turn_interrupt_test",
 			UserID:    "user_01",
-			DeviceID:  "mac_01",
+			DeviceID:  "mac_dev_01",
 			Message:   "这是一段很长的思考题",
 			Stream:    true,
 		})
 		wStream := httptest.NewRecorder()
-		srv.Routes().ServeHTTP(wStream, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(streamReqBody)))
+		rStream := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(streamReqBody))
+		rStream.Header.Set("Authorization", "Bearer "+tokenRes.Token)
+		srv.Routes().ServeHTTP(wStream, rStream)
 	}()
 
 	// Allow goroutine to start and connect to upstream
@@ -338,12 +343,13 @@ func TestServer_InterruptCancelsActiveTurn(t *testing.T) {
 		Reason:    "barge_in",
 	})
 	wInterrupt := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(wInterrupt, httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(interruptBody)))
+	rInterrupt := httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(interruptBody))
+	rInterrupt.Header.Set("Authorization", "Bearer "+tokenRes.Token)
+	srv.Routes().ServeHTTP(wInterrupt, rInterrupt)
 
 	if wInterrupt.Code != http.StatusOK {
-		t.Fatalf("expected 200 from interrupt, got %d", wInterrupt.Code)
+		t.Fatalf("expected 200 from interrupt, got %d: %s", wInterrupt.Code, wInterrupt.Body.String())
 	}
-
 	// 4. Assert upstream received context cancellation
 	select {
 	case <-cancelledChan:
@@ -463,6 +469,7 @@ func TestServer_ShadowMode(t *testing.T) {
 		SecretKey: "secretsecretsecret123456789012345",
 	})
 	srv := NewCloudServer(tokenSvc)
+	srv.SetAdminToken("admin_secret_test_token")
 
 	// Mock 上游影子模型服务
 	shadowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -511,9 +518,16 @@ func TestServer_ShadowMode(t *testing.T) {
 		t.Fatal("expected shadow reply length > 0")
 	}
 
-	// 验证审计接口
+	// 验证审计接口 (无令牌拒绝，携带管理员令牌通过)
+	wAuditNoAuth := httptest.NewRecorder()
+	handler.ServeHTTP(wAuditNoAuth, httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit", nil))
+	if wAuditNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from /api/v1/admin/audit without token, got %d", wAuditNoAuth.Code)
+	}
 	wAudit := httptest.NewRecorder()
-	handler.ServeHTTP(wAudit, httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit", nil))
+	rAudit := httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit", nil)
+	rAudit.Header.Set("Authorization", "Bearer admin_secret_test_token")
+	handler.ServeHTTP(wAudit, rAudit)
 	if wAudit.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /api/v1/admin/audit, got %d", wAudit.Code)
 	}
@@ -648,6 +662,157 @@ func TestServer_AuthAndMultiTurnContext(t *testing.T) {
 	}
 	if capturedMessages[3].Content != "你还记得我的名字吗？" {
 		t.Fatalf("expected current query as last message, got %s", capturedMessages[3].Content)
+	}
+}
+
+func TestServer_SecurityAuthBypassBlocked(t *testing.T) {
+	tokenSvc := NewTokenService(TokenConfig{
+		SecretKey: "security_test_secret_key_2026",
+	})
+	srv := NewCloudServer(tokenSvc)
+	srv.SetAdminToken("admin_tok_123")
+	handler := srv.Routes()
+
+	// Issue two isolated sessions
+	issue := func(uid, dev string) TokenResponse {
+		b, _ := json.Marshal(TokenRequest{
+			UserID:       uid,
+			DeviceID:     dev,
+			ClientType:   "pixel_10",
+			CloudConsent: true,
+		})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/token", bytes.NewReader(b)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("issue token failed: %d", w.Code)
+		}
+		var res TokenResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &res)
+		return res
+	}
+
+	sessA := issue("user_a", "dev_a")
+	sessB := issue("user_b", "dev_b")
+
+	// 1. Passing only session_id without Bearer token must be rejected with 401
+	chatNoToken, _ := json.Marshal(ChatRequest{
+		SessionID: sessA.SessionID,
+		TurnID:    "t1",
+		Message:   "hello",
+	})
+	w1 := httptest.NewRecorder()
+	handler.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatNoToken)))
+	if w1.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when session_id supplied without token, got %d", w1.Code)
+	}
+
+	// 2. Using session B's token for session A must be rejected with 403
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatNoToken))
+	r2.Header.Set("Authorization", "Bearer "+sessB.Token)
+	handler.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when token session mismatches request session_id, got %d", w2.Code)
+	}
+
+	// 3. Spoofing device_id in body while presenting sessA token must be rejected with 403
+	chatSpoofDev, _ := json.Marshal(ChatRequest{
+		SessionID: sessA.SessionID,
+		TurnID:    "t2",
+		UserID:    "user_a",
+		DeviceID:  "spoofed_device",
+		Message:   "hello",
+	})
+	w3 := httptest.NewRecorder()
+	r3 := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(chatSpoofDev))
+	r3.Header.Set("Authorization", "Bearer "+sessA.Token)
+	handler.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on spoofed device_id, got %d", w3.Code)
+	}
+
+	// 4. Interrupt & Close without token -> 401; with cross-session token -> 403
+	intBody, _ := json.Marshal(InterruptRequest{SessionID: sessA.SessionID, TurnID: "t1", Reason: "barge_in"})
+	wIntNoAuth := httptest.NewRecorder()
+	handler.ServeHTTP(wIntNoAuth, httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(intBody)))
+	if wIntNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated interrupt, got %d", wIntNoAuth.Code)
+	}
+	wIntCross := httptest.NewRecorder()
+	rIntCross := httptest.NewRequest(http.MethodPost, "/api/v1/session/interrupt", bytes.NewReader(intBody))
+	rIntCross.Header.Set("Authorization", "Bearer "+sessB.Token)
+	handler.ServeHTTP(wIntCross, rIntCross)
+	if wIntCross.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-session interrupt, got %d", wIntCross.Code)
+	}
+
+	closeBody, _ := json.Marshal(CloseRequest{SessionID: sessA.SessionID})
+	wCloseNoAuth := httptest.NewRecorder()
+	handler.ServeHTTP(wCloseNoAuth, httptest.NewRequest(http.MethodPost, "/api/v1/session/close", bytes.NewReader(closeBody)))
+	if wCloseNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated close, got %d", wCloseNoAuth.Code)
+	}
+}
+
+func TestServer_StreamingTokenMeteringAndShadowChars(t *testing.T) {
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for _, tok := range []string{"这是一段较长的流式响应内容，", "用于验证Token计量与影子对比字符数统计是否生效。"} {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", tok)
+			flusher.Flush()
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":28,\"total_tokens\":40}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer upstreamSrv.Close()
+
+	shadowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"影子答复\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer shadowSrv.Close()
+
+	tokenSvc := NewTokenService(TokenConfig{SecretKey: "metering_secret_2026"})
+	srv := NewCloudServer(tokenSvc)
+	srv.SetLLM(llm.NewClient(upstreamSrv.URL, "k"), "primary-model")
+	srv.SetShadowLLM(llm.NewClient(shadowSrv.URL, "k"), "shadow-model")
+
+	tok, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_m",
+		DeviceID:     "pixel_m",
+		ClientType:   "pixel_10",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	body, _ := json.Marshal(ChatRequest{
+		SessionID: tok.SessionID,
+		TurnID:    "turn_meter_1",
+		UserID:    "user_m",
+		DeviceID:  "pixel_m",
+		Message:   "请帮我测试流式Token计量",
+		Stream:    true,
+	})
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+tok.Token)
+	srv.Routes().ServeHTTP(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", w.Code)
+	}
+	if got := srv.GetTotalTokensUsed(); got != 40 {
+		t.Fatalf("expected exact upstream total_tokens=40, got %d", got)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	history := srv.GetShadowHistory()
+	if len(history) != 1 || history[0].PrimaryLen == 0 {
+		t.Fatalf("expected shadow comparison with PrimaryLen > 0, got %+v", history)
 	}
 }
 

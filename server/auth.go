@@ -2,15 +2,16 @@ package server
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
-
 var (
 	ErrCloudNotConsented = errors.New("ERR_CLOUD_NOT_CONSENTED: user has not consented to cloud processing")
 	ErrInvalidIdentity   = errors.New("ERR_INVALID_IDENTITY: user_id or device_id is empty")
@@ -52,12 +53,19 @@ type TokenService struct {
 }
 
 // NewTokenService creates a new token service.
+// If SecretKey is omitted, a cryptographically random ephemeral key is generated
+// instead of falling back to a hardcoded secret.
 func NewTokenService(cfg TokenConfig) *TokenService {
 	if cfg.TokenTTL == 0 {
 		cfg.TokenTTL = 5 * time.Minute // Short-lived token per PRD
 	}
 	if cfg.SecretKey == "" {
-		cfg.SecretKey = "secret_avatar_gateway_key_2026"
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err == nil {
+			cfg.SecretKey = hex.EncodeToString(buf)
+		} else {
+			cfg.SecretKey = fmt.Sprintf("ephemeral_%d", time.Now().UnixNano())
+		}
 	}
 	return &TokenService{cfg: cfg}
 }
@@ -70,20 +78,29 @@ func (s *TokenService) IssueToken(req TokenRequest) (*TokenResponse, error) {
 	}
 
 	// Guardrail 2: Identity validation
-	if req.UserID == "" || req.DeviceID == "" {
+	if strings.TrimSpace(req.UserID) == "" || strings.TrimSpace(req.DeviceID) == "" {
 		return nil, ErrInvalidIdentity
 	}
 
 	// Guardrail 3: Isolated Session / Room Name per device/session
 	roomName := fmt.Sprintf("room_sess_%s_%d", req.DeviceID, time.Now().UnixNano())
 
-	// Sign HMAC-SHA256 Token with expiry
+	// Sign HMAC-SHA256 Token with JSON claims and expiry (prevents delimiter injection)
 	expiresAt := time.Now().Add(s.cfg.TokenTTL).Unix()
-	payload := fmt.Sprintf("%s:%s:%s:%d", roomName, req.UserID, req.DeviceID, expiresAt)
+	claims := TokenClaims{
+		SessionID: roomName,
+		UserID:    req.UserID,
+		DeviceID:  req.DeviceID,
+		ExpiresAt: expiresAt,
+	}
+	payloadBytes, err := json.Marshal(claims)
+	if err != nil {
+		return nil, err
+	}
 	h := hmac.New(sha256.New, []byte(s.cfg.SecretKey))
-	h.Write([]byte(payload))
+	h.Write(payloadBytes)
 	sig := hex.EncodeToString(h.Sum(nil))
-	token := base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
+	token := base64.RawURLEncoding.EncodeToString(payloadBytes) + "." + sig
 
 	return &TokenResponse{
 		SessionID: roomName,
@@ -118,26 +135,17 @@ func (s *TokenService) ValidateToken(tokenStr string) (*TokenClaims, error) {
 		return nil, ErrInvalidToken
 	}
 
-	payloadStr := string(payloadBytes)
-	fields := strings.Split(payloadStr, ":")
-	if len(fields) != 4 {
+	var claims TokenClaims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil, ErrInvalidToken
+	}
+	if claims.SessionID == "" || claims.UserID == "" || claims.DeviceID == "" {
 		return nil, ErrInvalidToken
 	}
 
-	var expiresAt int64
-	_, err = fmt.Sscanf(fields[3], "%d", &expiresAt)
-	if err != nil {
-		return nil, ErrInvalidToken
-	}
-
-	if time.Now().Unix() > expiresAt {
+	if time.Now().Unix() > claims.ExpiresAt {
 		return nil, ErrTokenExpired
 	}
 
-	return &TokenClaims{
-		SessionID: fields[0],
-		UserID:    fields[1],
-		DeviceID:  fields[2],
-		ExpiresAt: expiresAt,
-	}, nil
+	return &claims, nil
 }

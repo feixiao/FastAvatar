@@ -4,11 +4,11 @@ import com.ai.audioagent.tools.impl.WeatherQueryTool
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-
 class ToolSystemTest {
 
     @Before
@@ -166,5 +166,35 @@ class ToolSystemTest {
         assertTrue(resumeResult.success)
         assertTrue(resumeResult.summary.contains("恢复播放"))
         assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_PLAY, resumeResult.extras["keyCode"])
+    }
+
+    @Test
+    fun testSystemToolExecutor_RejectsUnknownActionAndGatesHighRisk() = runBlocking {
+        val executor = SystemToolExecutor(android.content.ContextWrapper(null))
+
+        // 1. Unregistered action must fail (never return fake success)
+        val unknownRes = executor.dispatchToolCall("""{"action":"hallucinated_action"}""")
+        assertFalse(unknownRes.success)
+        assertEquals("hallucinated_action", unknownRes.action)
+
+        // 2. High-risk tool without confirmed=true must be blocked
+        ToolRegistry.register(object : AgentTool {
+            override val name: String = "wipe_data"
+            override val description: String = "High risk test tool"
+            override val parametersSchema: JSONObject = JSONObject()
+            override val riskLevel: RiskLevel = RiskLevel.HIGH
+            override suspend fun execute(params: JSONObject): ToolExecutionResult {
+                return ToolExecutionResult(action = name, success = true, summary = "wiped", rawJson = params.toString())
+            }
+        })
+
+        val blockedRes = executor.dispatchToolCall("""{"action":"wipe_data"}""")
+        assertFalse(blockedRes.success)
+        assertEquals(true, blockedRes.extras["requiresConfirmation"])
+
+        // 3. High-risk tool with confirmed=true proceeds
+        val confirmedRes = executor.dispatchToolCall("""{"action":"wipe_data","confirmed":true}""")
+        assertTrue(confirmedRes.success)
+        assertEquals("wiped", confirmedRes.summary)
     }
 }

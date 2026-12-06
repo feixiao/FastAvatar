@@ -38,11 +38,20 @@ data class ChatTurnRequest(
     @SerializedName("user_id") val userId: String,
     @SerializedName("device_id") val deviceId: String,
     @SerializedName("message") val message: String,
-    @SerializedName("persona") val persona: String? = null
+    @SerializedName("persona") val persona: String? = null,
+    @SerializedName("stream") val stream: Boolean = false
 )
 
 data class ChatTurnResponse(
     @SerializedName("turn_id") val turnId: String,
     @SerializedName("response") val response: String,
     @SerializedName("latency_ms") val latencyMs: Long? = null
+)
+
+data class StreamChunkPayload(
+    @SerializedName("turn_id") val turnId: String = "",
+    @SerializedName("chunk") val chunk: String? = null,
+    @SerializedName("done") val done: Boolean = false,
+    @SerializedName("latency_ms") val latencyMs: Long? = null,
+    @SerializedName("error") val error: String? = null
 )

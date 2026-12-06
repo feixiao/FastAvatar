@@ -11,9 +11,8 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <permission
         android:name="com.ai.audioagent.permission.CONTROL_AGENT"
-        android:protectionLevel="normal" />
+        android:protectionLevel="signature" />
     <uses-permission android:name="com.ai.audioagent.permission.CONTROL_AGENT" />
-
     <!-- Foreground Service permissions for Pixel screen-off continuous session -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -64,9 +63,8 @@
         android:roundIcon="@android:drawable/ic_btn_speak_now"
         android:supportsRtl="true"
         android:theme="@style/Theme.AvatarAndroid"
-        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="36">
-
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
@@ -87,7 +85,8 @@
         <service
             android:name="com.ai.audioagent.service.AudioAgentService"
             android:enabled="true"
-            android:exported="true"
+            android:exported="false"
+            android:permission="com.ai.audioagent.permission.CONTROL_AGENT"
             android:foregroundServiceType="microphone|mediaPlayback">
             <intent-filter>
                 <action android:name="com.ai.audioagent.action.BIND_AGENT" />
