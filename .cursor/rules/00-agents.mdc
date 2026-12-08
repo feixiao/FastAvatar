@@ -1,0 +1,7 @@
+---
+description: Load repo AGENTS.md as the single source of truth
+alwaysApply: true
+---
+
+Follow `AGENTS.md` at the repository root as the authoritative ruleset.
+For on-demand workflows, read `.agents/skills/<name>/SKILL.md` (`trace`, `spec-change`, `verify-diff`).

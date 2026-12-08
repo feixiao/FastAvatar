@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 工具无关硬门禁：无论代码由 OMP / Claude Code / Codex / Cursor / Aider 还是人工写入，提交前统一生效
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+[[ -n "$STAGED" ]] || exit 0
+
+while IFS= read -r f; do
+  [[ -n "$f" ]] && ./scripts/post-edit-check.sh --check "$f"
+done <<< "$STAGED"
+
+./scripts/verify-changed.sh --staged
