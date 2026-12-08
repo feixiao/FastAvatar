@@ -210,6 +210,16 @@ class FastDispatcher {
         if (clean.startsWith("为什么") || clean.startsWith("怎么") || clean.startsWith("如何") || clean.startsWith("什么是")) {
             return null
         }
+        val emotionalComfortCues = listOf(
+            "难过", "伤心", "委屈", "难受", "痛苦", "崩溃", "想哭", "哭了",
+            "好累", "心累", "焦虑", "沮丧", "失落", "孤单", "寂寞", "害怕",
+            "不开心", "心情不好", "糟透", "安慰",
+            "抱抱我", "求抱抱", "要抱抱", "需要抱抱", "想要抱抱"
+        )
+        if (emotionalComfortCues.any { clean.contains(it) }) {
+            return null
+        }
+        val petCelebrate = PetActionResult("pet", "jumping", "", "呼噜呼噜~ 摸摸头好舒服呀~")
         val rules = listOf(
             PetActionResult("sit", "waiting", "", "好嘞，乖乖蹲坐好啦~ 喵呜！") to listOf("蹲下", "蹲着", "蹲一个", "蹲", "坐下", "坐着", "坐好", "坐", "趴下", "趴着", "趴好", "趴", "躺下", "躺平", "躺着"),
             PetActionResult("wake", "jumping", "", "伸个大大的懒腰，我精神满满起来啦！喵~") to listOf("站起来", "起来", "站好", "醒醒", "起床"),
@@ -219,7 +229,7 @@ class FastDispatcher {
             PetActionResult("roam", "running", "", "巡逻任务启动！周围安全就交给我啦！") to listOf("巡视桌面", "去巡逻", "巡视", "巡逻", "到处逛逛", "溜达溜达", "走两步", "跑两步", "跑一跑", "跑一下", "跑起来", "往前跑", "小跑", "跑", "转悠转悠"),
             PetActionResult("failed", "failed", "", "收到，原地定住不动啦！") to listOf("别动", "停下", "停", "装死", "倒下", "晕一个", "犯错", "晕倒"),
             PetActionResult("wave", "waving", "", "嗨！向你挥挥小爪子，今天也要开心哦！") to listOf("打个招呼", "挥手", "打招呼", "招招手", "握手", "握个手", "伸手"),
-            PetActionResult("pet", "jumping", "", "呼噜呼噜~ 摸摸头好舒服呀~") to listOf("摸摸头", "摸摸你", "摸摸", "蹭蹭", "抱抱"),
+            petCelebrate to listOf("摸摸头", "摸摸你", "摸摸", "蹭蹭", "抱抱你", "给你抱抱"),
             PetActionResult("feed", "running", "", "哇，好吃的！嗷呜一口吃掉！真香~") to listOf("吃东西", "吃点东西", "给你吃", "投喂", "喂食", "吃零食", "干饭", "开饭", "吃饭"),
             PetActionResult("review", "review", "", "嗯……让我歪头仔细观察审视一下！") to listOf("歪头", "想一想", "思考一下", "琢磨琢磨"),
             PetActionResult("sleep", "idle", "", "哈欠~ 困啦困啦，趴下打个盹，晚安喵~") to listOf("去睡觉", "睡觉吧", "休息吧", "打个盹", "闭嘴睡觉", "安静睡觉")
@@ -229,6 +239,10 @@ class FastDispatcher {
                 val match = if (kw.length > 1) clean.contains(kw) else clean == kw
                 if (match) return res
             }
+        }
+        val strippedHug = clean.trimEnd('。', '！', '？', '!', '?', '吧', '呀', '啊', '呢', '哈', '~', '～')
+        if (strippedHug == "抱抱") {
+            return petCelebrate
         }
         return null
     }

@@ -88,7 +88,7 @@ static const ActionRule s_action_rules[] = {
     // 10. 交互表达：庆祝 / 欢呼 / 互动贴贴
     {
         ActionType::CELEBRATE, "celebrate", {0.0f, 1.0f, ""},
-        {"真棒", "好棒", "庆祝一下", "开心一下", "摸摸头", "摸摸你", "摸摸", "蹭蹭", "抱抱"}
+        {"真棒", "好棒", "庆祝一下", "开心一下", "摸摸头", "摸摸你", "摸摸", "蹭蹭", "抱抱你", "给你抱抱"}
     },
     // 11. 交互表达：困惑 / 装死 / 晕倒
     {
@@ -352,6 +352,19 @@ ActionCommand IntentArbiter::ArbitrateAction(const std::string& query) {
         return cmd;
     }
 
+    // 排除负面情绪倾诉与求安慰拥抱请求，避免被静默桌宠动作误拦截
+    static constexpr std::string_view s_emotional_comfort_cues[] = {
+        "难过", "伤心", "委屈", "难受", "痛苦", "崩溃", "想哭", "哭了",
+        "好累", "心累", "焦虑", "沮丧", "失落", "孤单", "寂寞", "害怕",
+        "不开心", "心情不好", "糟透", "安慰",
+        "抱抱我", "求抱抱", "要抱抱", "需要抱抱", "想要抱抱"
+    };
+    for (const auto& cue : s_emotional_comfort_cues) {
+        if (q.find(cue) != std::string_view::npos) {
+            return cmd;
+        }
+    }
+
     for (const auto& rule : s_action_rules) {
         for (const auto& kw : rule.keywords) {
             // 单字指令仅在全句完全一致时匹配 (如 "停", "坐")，多字词组支持子串匹配 (如 "停下", "别动")
@@ -365,6 +378,16 @@ ActionCommand IntentArbiter::ArbitrateAction(const std::string& query) {
                 return cmd;
             }
         }
+    }
+
+    // 独立短指令 "抱抱"（可带语气词/标点）作为桌宠互动；其余含 "抱抱" 的长句交由对话模型处理
+    if (q.find("抱抱") != std::string_view::npos && CleanPunctuationAndParticles(q) == "抱抱") {
+        cmd.type = ActionType::CELEBRATE;
+        cmd.action_name = "celebrate";
+        cmd.motion = {0.0f, 1.0f, ""};
+        cmd.confidence = 1.0f;
+        cmd.raw_query = query;
+        return cmd;
     }
     return cmd;
 }

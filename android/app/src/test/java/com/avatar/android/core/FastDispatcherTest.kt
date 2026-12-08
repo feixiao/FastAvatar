@@ -77,6 +77,18 @@ class FastDispatcherTest {
     }
 
     @Test
+    fun testEmotionalHug_NotHijackedAsPetAction() {
+        val comfortRes = dispatcher.evaluate("大白，我还是好难过，抱抱我好吗？", isCloudConsented = true, isOnline = true)
+        assertEquals(RouteTarget.CLOUD_CHAT, comfortRes.target)
+        assertEquals("dialog.open_ended", comfortRes.intentName)
+        assertEquals(false, comfortRes.slots["need_cloud"])
+
+        val petHug = dispatcher.evaluate("抱抱", isCloudConsented = true, isOnline = true)
+        assertEquals(RouteTarget.LOCAL_PET_ACTION, petHug.target)
+        assertEquals("pet", petHug.slots["action"])
+    }
+
+    @Test
     fun testTinyClassifierAndDSTContextInheritance() {
         // 1. 短句数理公式 -> need_cloud = true
         val mathRes = dispatcher.evaluate("求导 x^3·lnx", isCloudConsented = true, isOnline = true)

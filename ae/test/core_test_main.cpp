@@ -1211,6 +1211,30 @@ static void TestIntentArbiterSuite() {
         assert(conflict_res.status == ArbiterStatus::UNMATCHED);
         assert(conflict_res.domain == ArbiterDomain::OPEN_ENDED);
 
+        // 7b. 负面情绪与求安慰拥抱严禁被误拦截为静默桌宠动作 (TC-M3-003 回归)
+        auto hug_comfort = IntentArbiter::Arbitrate("大白，我还是好难过，抱抱我好吗？");
+        assert(hug_comfort.status == ArbiterStatus::UNMATCHED);
+        assert(hug_comfort.domain == ArbiterDomain::OPEN_ENDED);
+
+        auto hug_baymax = IntentArbiter::Arbitrate("抱抱我大白");
+        assert(hug_baymax.status == ArbiterStatus::UNMATCHED);
+        assert(hug_baymax.domain == ArbiterDomain::OPEN_ENDED);
+
+        auto hug_question = IntentArbiter::Arbitrate("可以抱抱吗");
+        assert(hug_question.status == ArbiterStatus::UNMATCHED);
+        assert(hug_question.domain == ArbiterDomain::OPEN_ENDED);
+
+        // 独立桌宠互动 "抱抱" / "抱抱你" 仍触发 CELEBRATE 动作
+        auto hug_pet = IntentArbiter::Arbitrate("抱抱");
+        assert(hug_pet.status == ArbiterStatus::MATCHED);
+        assert(hug_pet.domain == ArbiterDomain::ACTION_COMMAND);
+        assert(hug_pet.action == "celebrate");
+
+        auto hug_pet_you = IntentArbiter::Arbitrate("抱抱你");
+        assert(hug_pet_you.status == ArbiterStatus::MATCHED);
+        assert(hug_pet_you.domain == ArbiterDomain::ACTION_COMMAND);
+        assert(hug_pet_you.action == "celebrate");
+
         // 8. 统一 JSON 结构导出
         std::string json = IntentArbiter::ResolveDispatchJson("蹲下");
         assert(json.find("\"domain\":\"ACTION_COMMAND\"") != std::string::npos);

@@ -170,6 +170,42 @@ func TestDispatcher_MultiTurnDSTContextInheritance(t *testing.T) {
 	}
 }
 
+func TestDispatcher_EmotionalHugNotHijackedAsPetAction(t *testing.T) {
+	d := NewFastDispatcher()
+
+	comfortCases := []string{
+		"大白，我还是好难过，抱抱我好吗？",
+		"抱抱我大白",
+		"今天在公司受委屈了，抱抱",
+		"我好累，需要抱抱",
+	}
+	for _, text := range comfortCases {
+		t.Run("comfort:"+text, func(t *testing.T) {
+			res := d.Evaluate(text, true, true)
+			if res.Target == RoutePetAction {
+				t.Fatalf("emotional comfort query %q must not be hijacked as %s (reason=%s)", text, res.Target, res.Reason)
+			}
+			if res.Target != RouteEdgeChat {
+				t.Fatalf("expected %s for emotional comfort query %q, got %s (%s)", RouteEdgeChat, text, res.Target, res.Reason)
+			}
+		})
+	}
+
+	playfulPetCases := []string{
+		"摸摸头",
+		"抱抱你",
+		"抱抱",
+	}
+	for _, text := range playfulPetCases {
+		t.Run("pet:"+text, func(t *testing.T) {
+			res := d.Evaluate(text, true, true)
+			if res.Target != RoutePetAction {
+				t.Fatalf("expected %s for playful pet command %q, got %s (%s)", RoutePetAction, text, res.Target, res.Reason)
+			}
+		})
+	}
+}
+
 func TestDispatcher_BenchmarkLatency(t *testing.T) {
 	d := NewFastDispatcher()
 	text := "记住我明天要开会"
