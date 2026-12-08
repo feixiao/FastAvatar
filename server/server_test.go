@@ -275,6 +275,9 @@ func TestServer_LLMUnaryAndStreamingChat(t *testing.T) {
 	}
 	var failRes ChatResponse
 	_ = json.Unmarshal(wFail.Body.Bytes(), &failRes)
+	if !failRes.Fallback || wFail.Header().Get("X-Avatar-Fallback") != "true" {
+		t.Fatalf("expected fallback flag and X-Avatar-Fallback header on upstream failure, got fallback=%v header=%q", failRes.Fallback, wFail.Header().Get("X-Avatar-Fallback"))
+	}
 	if !strings.Contains(failRes.Response, "喵呜") {
 		t.Fatalf("expected pet fallback reply on upstream failure, got %s", failRes.Response)
 	}
@@ -816,3 +819,107 @@ func TestServer_StreamingTokenMeteringAndShadowChars(t *testing.T) {
 	}
 }
 
+func TestServer_FallbackIsGenericAndSignalsDegradation(t *testing.T) {
+	tokenSvc := NewTokenService(TokenConfig{SecretKey: "fallback_secret_2026"})
+	srv := NewCloudServer(tokenSvc) // no upstream LLM bound
+	tok, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_fb",
+		DeviceID:     "dev_fb",
+		ClientType:   "eval",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	for _, prompt := range []string{"今天好累，老样子，帮我点个喝的吧。", "第三行代码到底是啥意思啊？"} {
+		body, _ := json.Marshal(ChatRequest{
+			SessionID: tok.SessionID,
+			TurnID:    "turn_fb",
+			UserID:    "user_fb",
+			DeviceID:  "dev_fb",
+			Message:   prompt,
+			Persona:   "companion",
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok.Token)
+		srv.Routes().ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		var res ChatResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if !res.Fallback || w.Header().Get("X-Avatar-Fallback") != "true" {
+			t.Fatalf("expected fallback indicator when llmClient is nil, got fallback=%v header=%q", res.Fallback, w.Header().Get("X-Avatar-Fallback"))
+		}
+		if strings.Contains(res.Response, "冰美式") || strings.Contains(res.Response, "列表推导式") {
+			t.Fatalf("fallback must not emit hardcoded eval answers, got: %s", res.Response)
+		}
+	}
+}
+
+func TestServer_ForwardsSystemPromptMemoriesAndHistory(t *testing.T) {
+	var captured llm.ChatCompletionRequest
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstreamSrv.Close()
+
+	tokenSvc := NewTokenService(TokenConfig{SecretKey: "ctx_forward_secret_2026"})
+	srv := NewCloudServer(tokenSvc)
+	srv.SetLLM(llm.NewClient(upstreamSrv.URL, "k"), "test-model")
+	tok, err := tokenSvc.IssueToken(TokenRequest{
+		UserID:       "user_ctx",
+		DeviceID:     "dev_ctx",
+		ClientType:   "eval",
+		CloudConsent: true,
+	})
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	body, _ := json.Marshal(ChatRequest{
+		SessionID:    tok.SessionID,
+		TurnID:       "turn_ctx",
+		UserID:       "user_ctx",
+		DeviceID:     "dev_ctx",
+		Message:      "第三行代码到底是啥意思啊？",
+		Persona:      "companion",
+		SystemPrompt: "自定义系统人设提示词",
+		Memories:     []string{"coffee: 喜欢喝不加糖的冰美式咖啡"},
+		History: []llm.Message{
+			{Role: "assistant", Content: "上一轮云端展示了一段 Python 列表推导式代码"},
+		},
+	})
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+tok.Token)
+	srv.Routes().ServeHTTP(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var res ChatResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if res.Fallback {
+		t.Fatalf("expected live upstream response, got fallback")
+	}
+	if len(captured.Messages) != 3 {
+		t.Fatalf("expected 3 messages (system, history, user), got %d: %+v", len(captured.Messages), captured.Messages)
+	}
+	if !strings.Contains(captured.Messages[0].Content, "自定义系统人设提示词") ||
+		!strings.Contains(captured.Messages[0].Content, "不加糖的冰美式咖啡") {
+		t.Fatalf("expected system prompt + memories forwarded, got: %s", captured.Messages[0].Content)
+	}
+	if captured.Messages[1].Role != "assistant" || !strings.Contains(captured.Messages[1].Content, "列表推导式") {
+		t.Fatalf("expected history forwarded, got: %+v", captured.Messages[1])
+	}
+}

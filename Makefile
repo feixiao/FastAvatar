@@ -1,4 +1,4 @@
-.PHONY: help run dev build package start start-log test test-e2e server server-dev server-logs server-stop clean asr android-test android-build android-install install-apk install apk
+.PHONY: help run dev build package start start-log test test-e2e eval eval-unit eval-py server server-dev server-logs server-stop clean asr android-test android-build android-install install-apk install apk
 
 JAVA_HOME ?= $(shell if [ -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]; then echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; fi)
 ANDROID_HOME ?= $(shell if [ -d "/Users/fx/Library/Android/sdk" ]; then echo "/Users/fx/Library/Android/sdk"; fi)
@@ -29,11 +29,15 @@ test: ## 运行所有单元测试
 test-e2e: ## 运行端云协同端到端集成对接与打断贯通测试
 	go run ./cmd/e2e-test/main.go
 
-eval: ## 运行 AI 能力评估黄金评测集与 LLM-as-a-Judge 发版门禁 (Go 自动化执行)
+eval: ## 运行真实 LLM + LLM-as-a-Judge 黄金评测集发版门禁 (Go，严禁离线 mock)
 	go run ./cmd/avatar-eval/main.go
 
-eval-py: ## 运行 Python 黄金评测集与 LLM-as-a-Judge 跑分器
-	python3 evals/run_eval.py --mock-avatar
+eval-unit: ## 运行确定性路由/安全拦截/动作快环/记忆上下文单测与评测护栏测试 (离线可执行)
+	go test -race -count=1 ./cmd/avatar-eval ./internal/dispatcher ./internal/interaction ./server
+	python3 -m unittest discover -s evals -p "test_*.py" -v
+
+eval-py: ## 运行 Python 真实网关 + LLM-as-a-Judge 跑分门禁 (严禁离线 mock)
+	python3 evals/run_eval.py
 
 ae-build: ## 编译 AI Audio Engine 全栈 (libae.dylib / libae.a)
 	@echo "==> 构建 ae/ AI Audio Engine..."

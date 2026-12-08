@@ -18,13 +18,13 @@ import (
 // ServerEvent represents structured operational telemetry strictly without user content.
 // PRD Guardrail: No raw audio, no full transcript text.
 type ServerEvent struct {
-	EventName string `json:"event_name"`
-	SessionID string `json:"session_id"`
-	TurnID    string `json:"turn_id,omitempty"`
-	Platform  string `json:"platform"`
-	DurationMS int64 `json:"duration_ms,omitempty"`
-	ErrorCode string `json:"error_code,omitempty"`
-	Timestamp string `json:"timestamp"`
+	EventName  string `json:"event_name"`
+	SessionID  string `json:"session_id"`
+	TurnID     string `json:"turn_id,omitempty"`
+	Platform   string `json:"platform"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
+	Timestamp  string `json:"timestamp"`
 }
 
 // QuotaConfig defines production guardrails for rate limiting and cost control.
@@ -70,6 +70,7 @@ type ActiveSession struct {
 	StartedAt  time.Time
 	UpdatedAt  time.Time
 }
+
 // CloudServer implements the minimal MVP realtime orchestration service.
 const (
 	maxEventsLog      = 2000
@@ -369,6 +370,7 @@ type ChatResponse struct {
 	TurnID    string `json:"turn_id"`
 	Response  string `json:"response"`
 	LatencyMS int64  `json:"latency_ms"`
+	Fallback  bool   `json:"fallback,omitempty"`
 }
 
 type StreamChunk struct {
@@ -377,6 +379,7 @@ type StreamChunk struct {
 	Done      bool   `json:"done,omitempty"`
 	LatencyMS int64  `json:"latency_ms,omitempty"`
 	Error     string `json:"error,omitempty"`
+	Fallback  bool   `json:"fallback,omitempty"`
 }
 
 func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -455,7 +458,7 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 
 		var fullReply strings.Builder
 		firstToken := true
-		usage, err := s.streamReplyWithUsage(turnCtx, req, func(token string) error {
+		usage, usedFallback, err := s.streamReplyWithUsage(turnCtx, req, func(token string) error {
 			fullReply.WriteString(token)
 			if firstToken {
 				firstToken = false
@@ -480,11 +483,13 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		latency := time.Since(start).Milliseconds()
 		// 仅在非用户取消且尚未输出任何 token 时才下发兜底话术
 		if err != nil && fullReply.Len() == 0 && turnCtx.Err() == nil {
-			fallback := s.getFallbackReply(req.Message, req.Persona)
+			usedFallback = true
+			fallback := s.getFallbackReply(req.Persona)
 			fullReply.WriteString(fallback)
 			chunkPayload, _ := json.Marshal(StreamChunk{
-				TurnID: req.TurnID,
-				Chunk:  fallback,
+				TurnID:   req.TurnID,
+				Chunk:    fallback,
+				Fallback: true,
 			})
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
 			flusher.Flush()
@@ -494,6 +499,7 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 			TurnID:    req.TurnID,
 			Done:      true,
 			LatencyMS: latency,
+			Fallback:  usedFallback,
 		})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", donePayload)
 		flusher.Flush()
@@ -506,7 +512,7 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, usage, err := s.generateReplyWithUsage(turnCtx, req)
+	reply, usage, usedFallback, err := s.generateReplyWithUsage(turnCtx, req)
 	latency := time.Since(start).Milliseconds()
 
 	estTokens := estimateTurnTokens(usage, req.Message, reply)
@@ -514,11 +520,15 @@ func (s *CloudServer) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	s.finishTurnSession(req.SessionID, req.TurnID, latency, err)
 
+	if usedFallback {
+		w.Header().Set("X-Avatar-Fallback", "true")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(ChatResponse{
 		TurnID:    req.TurnID,
 		Response:  reply,
 		LatencyMS: latency,
+		Fallback:  usedFallback,
 	})
 }
 
@@ -557,19 +567,19 @@ func (s *CloudServer) finishTurnSession(sessionID, turnID string, latency int64,
 }
 
 func (s *CloudServer) streamReply(ctx context.Context, req ChatRequest, onToken func(string) error) error {
-	_, err := s.streamReplyWithUsage(ctx, req, onToken)
+	_, _, err := s.streamReplyWithUsage(ctx, req, onToken)
 	return err
 }
 
-func (s *CloudServer) streamReplyWithUsage(ctx context.Context, req ChatRequest, onToken func(string) error) (llm.TokenUsage, error) {
+func (s *CloudServer) streamReplyWithUsage(ctx context.Context, req ChatRequest, onToken func(string) error) (llm.TokenUsage, bool, error) {
 	s.mu.RLock()
 	client := s.llmClient
 	model := s.llmModel
 	s.mu.RUnlock()
 
 	if client == nil {
-		fallback := s.getFallbackReply(req.Message, req.Persona)
-		return llm.TokenUsage{}, onToken(fallback)
+		fallback := s.getFallbackReply(req.Persona)
+		return llm.TokenUsage{}, true, onToken(fallback)
 	}
 
 	if model == "" {
@@ -600,35 +610,40 @@ func (s *CloudServer) streamReplyWithUsage(ctx context.Context, req ChatRequest,
 		Temperature: 0.7,
 	}
 
-	return client.StreamChatWithUsage(ctx, chatReq, onToken)
+	usage, err := client.StreamChatWithUsage(ctx, chatReq, onToken)
+	return usage, false, err
 }
 
 func (s *CloudServer) generateReply(ctx context.Context, req ChatRequest) (string, error) {
-	reply, _, err := s.generateReplyWithUsage(ctx, req)
+	reply, _, _, err := s.generateReplyWithUsage(ctx, req)
 	return reply, err
 }
 
-func (s *CloudServer) generateReplyWithUsage(ctx context.Context, req ChatRequest) (string, llm.TokenUsage, error) {
+func (s *CloudServer) generateReplyWithUsage(ctx context.Context, req ChatRequest) (string, llm.TokenUsage, bool, error) {
 	var builder strings.Builder
-	usage, err := s.streamReplyWithUsage(ctx, req, func(token string) error {
+	usage, usedFallback, err := s.streamReplyWithUsage(ctx, req, func(token string) error {
 		builder.WriteString(token)
 		return nil
 	})
 	if err != nil {
 		if builder.Len() > 0 || ctx.Err() != nil {
-			return builder.String(), usage, err
+			return builder.String(), usage, usedFallback, err
 		}
-		return s.getFallbackReply(req.Message, req.Persona), usage, err
+		return s.getFallbackReply(req.Persona), usage, true, err
 	}
-	return builder.String(), usage, nil
+	return builder.String(), usage, usedFallback, nil
 }
 
 func getPersonaPrompt(persona string) string {
 	switch persona {
 	case "roaster":
 		return "你是一个幽默犀利的吐槽高手，说话毒舌但充满关怀和智慧，善于用讽刺和诙谐化解尴尬，句句精辟，语言简明有力，适合语音播报。"
-	case "jarvis":
+	case "jarvis", "butler":
 		return "你是一个极度严谨高效的智能顾问与私人幕僚，擅长结构化拆解问题并提供执行导向的高价值建议，语气专业温和克制，语言精炼。"
+	case "baymax":
+		return "你是大白（Baymax），温和治愈的私人健康与情绪陪伴机器人。语调平稳温柔，纯口语极简短句，严禁Markdown或动作括号。"
+	case "serenechat":
+		return "你是用户的贴心女友小龙虾。纯口语表达，严禁Markdown或列表，两句以内先温柔共情再带日常小关心。"
 	case "pet":
 		return "你是一只贴心黏人的专属桌宠小伴侣，性格乖巧软萌，喜欢用拟声词（如喵呜、蹭蹭）表达喜爱与支持，永远陪伴倾听。"
 	default:
@@ -636,70 +651,20 @@ func getPersonaPrompt(persona string) string {
 	}
 }
 
-func (s *CloudServer) getFallbackReply(msg, persona string) string {
+func (s *CloudServer) getFallbackReply(persona string) string {
 	switch persona {
 	case "baymax":
-		if strings.Contains(msg, "谢谢") || strings.Contains(msg, "好多了") {
-			return "我很高兴你对我的护理感到满意。记得喝一口温水哦。"
-		}
-		if strings.Contains(msg, "抱抱") {
-			return "[ACTION:review] 正在为你充气，请接收一个大大的温暖拥抱。现在感觉好一点了吗？"
-		}
-		return "[ACTION:scan] 检测到眼部与神经疲劳。在1到10分的疼痛程度中，你现在是几分？请闭上眼睛休息一会儿。"
-
+		return "大白当前云端连接暂时中断，我还在身边陪着你，请稍后再试。"
 	case "serenechat":
-		if strings.Contains(msg, "通过") || strings.Contains(msg, "开心") || strings.Contains(msg, "顺利") {
-			return "[ACTION:jumping] 太棒啦！我就知道你一定行，今晚必须吃顿好的犒劳你！想去哪吃呀？"
-		}
-		if strings.Contains(msg, "冷") || strings.Contains(msg, "降温") {
-			return "今天降温好厉害，快把外套裹紧，到公司记得先接杯热开水暖暖手哦！"
-		}
-		return "我在呢，今天过得开心吗？想不想喝杯热奶茶？"
-
+		return "刚刚网络有点开小差了，我还在呢，稍等一下再跟我说好不好？"
 	case "roaster":
-		if strings.Contains(msg, "代码") || strings.Contains(msg, "删") {
-			return "[ACTION:confused] 哈哈哈哈真有你的！先别慌，快去跑个 git reflog 瞧瞧，说不定还能抢救回来！"
-		}
-		if strings.Contains(msg, "晨跑") || strings.Contains(msg, "起床") {
-			return "明天早上五点？行啊，那我明早可得搬个小板凳看看，是你先醒还是闹钟先被你按掉！"
-		}
-		return "哟，稀客啊！说吧，今天又遇到什么让人哭笑不得的事想让我吐槽了？"
-
+		return "网络掉链子了，等云端缓过劲来咱再接着唠。"
 	case "jarvis", "butler":
-		if strings.Contains(msg, "会议") || strings.Contains(msg, "冲突") {
-			return "直接按决策权重排期：战略决策会亲自出席，例行业务会指派副手代参并提供纪要，非关键会顺延。"
-		}
-		return "指令已接收。针对该问题，建议从核心目标分解执行，如有进一步分析需求请随时指示。"
-
+		return "云端推理服务暂时不可用，请稍后重试。"
 	case "pet":
-		if strings.Contains(msg, "鱼") || strings.Contains(msg, "吃") {
-			return "[ACTION:consume] 哇，是小鱼干！嗷呜嗷呜暴风吸入，真香！"
-		}
-		return "喵呜~ 主人终于找我聊天啦！蹭蹭手心，今天我也会一直陪着主人哦！"
-
+		return "喵呜~ 云端暂时连不上啦，但我还会乖乖陪在主人身边哦！"
 	default:
-		if strings.Contains(msg, "批评") || strings.Contains(msg, "糟透") || strings.Contains(msg, "委屈") {
-			return "[ACTION:review] 唉，今天在公司委屈坏了吧……先躺平什么都别想了，今晚我哪也不去，就在这陪着你。"
-		}
-		if strings.Contains(msg, "猫") && (strings.Contains(msg, "离开") || strings.Contains(msg, "走")) {
-			return "[ACTION:review] 唉……抱抱你。我知道那有多难过，今晚什么都别硬撑，我就在身边陪着你。"
-		}
-		if strings.Contains(msg, "美式") || strings.Contains(msg, "老样子") {
-			return "没问题，马上为你准备一杯不加糖的冰美式，稍等片刻哦。"
-		}
-		if strings.Contains(msg, "跳") {
-			return "[ACTION:jumping] 看我的！跳得高不高？"
-		}
-		if strings.Contains(msg, "机票") {
-			return "请问您打算从哪个城市出发呢？具体希望买周几的航班？"
-		}
-		if strings.Contains(msg, "第三行") {
-			return "第三行是一个列表推导式，作用是过滤出列表中所有的偶数并计算平方值。"
-		}
-		if strings.Contains(msg, "不知道怎么说") || strings.Contains(msg, "堵得慌") {
-			return "[ACTION:review] 没事，慢慢来。你想说的时候随时说，不想说就静静呆着，我一直都在。"
-		}
-		return "[ACTION:waving] 嗨！很高兴陪你聊天。听你这么说，生活里总有许多值得回味的小瞬间，不管你想聊什么，我都认真听着呢。"
+		return "云端推理服务暂时不可用，我还在身边陪着你，请稍后再试。"
 	}
 }
 
